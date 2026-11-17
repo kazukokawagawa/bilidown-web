@@ -21,7 +21,7 @@ import {
   resetBrowserFfmpeg,
   type BrowserFfmpegProgress,
 } from "@/lib/browser-ffmpeg";
-import { downloadBlob, fileBaseName, saveOrShareBlob } from "@/lib/download";
+import { downloadBlob, fileBaseName, hasSplitAudioPart, isSplitVideoTask, saveOrShareBlob } from "@/lib/download";
 import { formatBytes } from "@/lib/format";
 import type { DownloadTask } from "@/lib/types";
 
@@ -61,10 +61,7 @@ export function BrowserMergeButton({ task, available, coreBytes }: BrowserMergeB
 
   const taskBytes = task.fileSize ?? task.totalBytes ?? 0;
   const engineHint = coreBytes && coreBytes > 0 ? formatBytes(coreBytes) : "约 31MB";
-  // 旧任务的 audioFilePath 字段可能缺失：按「无声-」文件名约定推断是否有音轨
-  const hasAudioPart =
-    Boolean(task.audioFilePath) ||
-    Boolean(task.fileName && !task.fileName.startsWith("无声-"));
+  const hasAudioPart = hasSplitAudioPart(task);
 
   function applyProgress(progress: BrowserFfmpegProgress): void {
     setPhase({ kind: "running", label: progress.label, ratio: progress.ratio });
@@ -165,7 +162,7 @@ export function BrowserMergeButton({ task, available, coreBytes }: BrowserMergeB
           ? "重试浏览器合并"
           : "浏览器合并";
 
-  if (!available) return null;
+  if (!available || task.status !== "completed" || !isSplitVideoTask(task)) return null;
 
   return (
     <>

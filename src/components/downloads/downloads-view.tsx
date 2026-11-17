@@ -16,6 +16,7 @@ import { useSettings, useSystemInfo } from "@/hooks/use-settings";
 import { useTasks } from "@/hooks/use-tasks";
 import { getErrorMessage } from "@/lib/api-client";
 import { TASK_ACTIVE_STATUSES } from "@/lib/constants";
+import { isSplitVideoTask } from "@/lib/download";
 import type { TaskAction, TaskStatus } from "@/lib/types";
 import { TaskRow } from "./task-row";
 import { TaskStats } from "./task-stats";
@@ -78,7 +79,7 @@ export function DownloadsView() {
   const mergeDisabled = settings ? !settings.mergeWithFfmpeg : false;
   // 服务端无法合并时会保存音视频分片，提示用户可在浏览器内合并（尤其是手机网页端）
   const showBrowserMergeHint = Boolean(systemInfo) && (!serverFfmpegAvailable || mergeDisabled);
-  const splitTaskCount = tasks.filter((task) => task.format === "m4s").length;
+  const splitTaskCount = tasks.filter(isSplitVideoTask).length;
 
   const filtered = useMemo(
     () => tasks.filter((task) => matchesTab(task.status, tab)),
@@ -159,13 +160,13 @@ export function DownloadsView() {
           <div className="min-w-0 space-y-1">
             <p className="font-medium">
               {serverFfmpegAvailable
-                ? "已在设置中关闭服务端 ffmpeg 合并：任务会分别保存音视频分片"
-                : "服务端未检测到 ffmpeg：任务会分别保存音视频分片"}
+                ? "已在设置中关闭服务端 ffmpeg 合并：视频任务会分别保存音视频分片"
+                : "服务端未检测到 ffmpeg：视频任务会分别保存音视频分片"}
               {splitTaskCount > 0 ? "（当前 " + splitTaskCount + " 个）" : ""}
             </p>
             <p className="text-xs">
               {browserFfmpegAvailable
-                ? "已完成的任务可点「浏览器合并」，直接用手机/电脑浏览器内的 ffmpeg.wasm 无损合成 MP4；首次使用需加载约 31MB 引擎，之后走浏览器缓存。"
+                ? "已完成的视频分片可点「浏览器合并」，直接用手机/电脑浏览器内的 ffmpeg.wasm 无损合成 MP4；首次使用需加载约 31MB 引擎，之后走浏览器缓存。"
                 : "浏览器合并资源未就绪：请重新运行 npm run dev / npm run build 生成 public/ffmpeg 静态资源后再使用。"}
             </p>
           </div>

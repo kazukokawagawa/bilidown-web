@@ -2,26 +2,25 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { FileHandle } from "node:fs/promises";
 
-import { DANMAKU_FOLDER_NAME } from "@/lib/constants";
-import type { Codec, DownloadTask, StreamSource, VideoInfo } from "@/lib/types";
+import { getDownloadSelection, hasDownloadSelection } from "@/lib/download-selection";
+import type { Codec, DownloadTask, SavedTaskFile, StreamDetail, StreamSource, VideoInfo } from "@/lib/types";
 
 import { buildBiliHeaders, getPlayStreams, getVideoInfo } from "../bili/client";
-import { buildDanmakuAss, fetchVideoDanmaku, type DanmakuFetchResult } from "../bili/danmaku";
-import { cuesToSrt, downloadSubtitleCues, getVideoSubtitles, subtitleLanguageCode } from "../bili/subtitles";
 import {
   detectFfmpeg,
   mergeDashToMkv,
   mergeDashToMp4,
   remuxToContainer,
-  type MkvSubtitleInput,
 } from "../ffmpeg";
 import { ensureDir, resolveDownloadDir, taskTempDir } from "../paths";
 import { getSettings } from "../settings";
-import { planOutputPath, reserveOutputPath, type NamingContext, type OutputExtension } from "./naming";
+import { prepareAudioOutput } from "./audio";
+import { planOutputPath, type NamingContext, type OutputExtension } from "./naming";
+import { prepareTaskResources, saveOutputFile, saveResourceFile } from "./resources";
 
 /**
  * 单个下载任务的执行器（由 TaskManager 调用）。
- * 流程：刷新播放地址 -> 下载音视频到 .tmp/<taskId>/ -> 合并（可内嵌字幕为 MKV）-> 移动到下载目录。
+ * 流程：按选择下载音视频/字幕/弹幕到 .tmp/<taskId>/，完成封装后保存并登记全部文件。
  * 单个文件采用动态分块的多连接下载（Range）：连接下完一块立刻领取下一块，
  * 不再静态均分——避免快连接早早空转、整文件被最慢的一段拖住。
  */
@@ -40,8 +39,6 @@ const MAX_CHUNKS = 384;
 const MAX_PART_ATTEMPTS = 3;
 /** 单个连接空闲超时：这么久没有新数据就断开重连（从已写入位置续传）。 */
 const PART_IDLE_TIMEOUT_MS = 30_000;
-/** 最多内嵌的字幕轨道数。 */
-const MAX_EMBED_SUBTITLES = 3;
 
 export interface TaskExecutionContext {
   task: DownloadTask;
@@ -59,6 +56,7 @@ export interface WorkerResult {
   videoFilePath?: string | null;
   /** 服务端未合并且含音轨时保存的音频分片路径（format=m4s） */
   audioFilePath?: string | null;
+  savedFiles?: SavedTaskFile[];
   format?: DownloadTask["format"];
   qn?: number;
   qualityName?: string;
@@ -110,20 +108,6 @@ async function fileSize(target: string): Promise<number> {
     return stat.isFile() ? stat.size : 0;
   } catch {
     return 0;
-  }
-}
-
-async function moveFile(source: string, destination: string): Promise<void> {
-  await ensureDir(path.dirname(destination));
-  try {
-    await fs.rename(source, destination);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EXDEV") {
-      await fs.copyFile(source, destination);
-      await fs.rm(source, { force: true });
-      return;
-    }
-    throw error;
   }
 }
 
@@ -540,18 +524,22 @@ async function downloadMediaFile(options: DownloadFileOptions): Promise<{ bytes:
 
 /** 执行任务主体；失败抛错，暂停/取消由 TaskManager 根据 AbortSignal 判定。 */
 export async function executeTask(context: TaskExecutionContext): Promise<WorkerResult> {
-  const { task, signal, patch } = context;
+  const { signal, patch } = context;
+  const task = { ...context.task, ...getDownloadSelection(context.task) };
+  if (!hasDownloadSelection(task)) throw new Error("请至少选择一种下载内容");
+  throwIfAborted(signal);
   const settings = await getSettings();
   const downloadDir = resolveDownloadDir(settings.downloadDir);
   const tmpDir = taskTempDir(downloadDir, task.id);
   await ensureDir(tmpDir);
   throwIfAborted(signal);
 
-  // ffmpeg 检测前移：字幕内嵌判断、合并与降级提示共用一次结果
-  const ffmpegInfo = await detectFfmpeg(settings.ffmpegPath);
+  // 纯字幕/弹幕不依赖播放流或 ffmpeg，避免会员清晰度权限影响文本资源下载。
+  const needsMedia = task.downloadVideo || task.saveAudio;
+  const ffmpegAvailable = needsMedia ? (await detectFfmpeg(settings.ffmpegPath)).available : false;
+  const canMerge = ffmpegAvailable && settings.mergeWithFfmpeg;
   throwIfAborted(signal);
 
-  // 1. 刷新视频信息（分P数量、时长、标题）；失败不影响下载主流程
   let videoInfo: VideoInfo | null = null;
   try {
     videoInfo = await getVideoInfo({ bvid: task.bvid }, settings.cookie);
@@ -559,522 +547,261 @@ export async function executeTask(context: TaskExecutionContext): Promise<Worker
     console.warn("[worker] 获取视频信息失败，沿用任务快照:", errorMessage(error));
   }
   throwIfAborted(signal);
-
-  const pageInfo =
-    videoInfo?.pages.find((page) => page.cid === task.cid) ?? videoInfo?.pages[task.page - 1];
-  const isMultiPage = Boolean(videoInfo && videoInfo.pages.length > 1);
+  const pageInfo = videoInfo?.pages.find((page) => page.cid === task.cid) ?? videoInfo?.pages[task.page - 1];
   const duration = pageInfo?.duration ?? videoInfo?.duration ?? 0;
-  // 列表任务（合集/分P批量）以创建任务时的标题为准：合集剧集标题可能与视频自身标题不同，
-  // 文件命名应和首页列表显示保持一致；非列表任务仍用最新拉取的视频信息。
-  const isListTask = Boolean(task.listTitle && task.listTitle.trim());
+  const isListTask = Boolean(task.listTitle?.trim());
   const title = isListTask ? task.title : (videoInfo?.title ?? task.title);
   const partTitle = isListTask ? (task.partTitle || task.title) : (pageInfo?.title ?? task.partTitle);
   const upName = videoInfo?.owner.name ?? task.upName;
+  const warnings: string[] = [];
 
-  // 2. 使用服务端最新 cookie 重新获取播放地址（不信任客户端 URL）
-  const streams = await getPlayStreams({
-    bvid: task.bvid,
-    cid: task.cid,
-    qn: task.qn,
-    codec: task.codec,
-    audioOnly: task.audioOnly,
-    audioQualityId: task.audioQualityId > 0 ? task.audioQualityId : undefined,
-    cookie: settings.cookie,
-    duration,
-  });
-  throwIfAborted(signal);
-
-  const selected = streams.selected;
-  // 实际选中的音频质量（无音轨时为 0 / 自动），完成后回写任务用于列表展示
-  const audioQualityId = selected.audioQuality?.id ?? 0;
-  const audioQualityName = selected.audioQuality?.label ?? "自动";
-  const audioKind = selected.audioQuality?.kind;
-  const expectsVideo = !task.audioOnly && Boolean(selected.video);
-  const expectsAudio = Boolean(selected.audio);
-  // 元数据估算的总大小（带宽 × 时长），仅作为两个流都上报前的临时分母
-  const expectedTotal = (selected.video?.size ?? 0) + (selected.audio?.size ?? 0);
-  patch({
-    qn: selected.qn,
-    qualityName: selected.label,
-    codec: selected.codec,
-    audioQualityId,
-    audioQualityName,
-    totalBytes: expectedTotal,
-  });
-
-  if (!task.audioOnly && !selected.video) throw new Error("该视频没有可用的视频流");
-  if (task.audioOnly && !selected.audio) throw new Error("该视频没有可用的音频流");
-  // 无音轨视频（原应用行为：文件名加「无声-」前缀）
-  const hasAudioTrack = Boolean(selected.audio);
-
-  const headers = buildBiliHeaders(settings.cookie);
+  let selected: StreamDetail | null = null;
   const videoTmp = path.join(tmpDir, "video.m4s");
   const audioTmp = path.join(tmpDir, "audio.m4s");
-  const progress = { videoDone: 0, videoTotal: 0, audioDone: 0, audioTotal: 0 };
-  let totalBytes = expectedTotal;
-  /**
-   * 进度上报：分母（总大小）只增不减。
-   * 音视频是并发下载，各自第一批 onBytes 只带自己那份 total；
-   * 若直接相加就上报，分母会从「元数据总大小」瞬间掉成「单个流的大小」，
-   * 进度条就会先冲高再回落（左右抽动）。这里等两个流都上报后再以实测总大小为准。
-   */
-  const reportProgress = () => {
-    const downloaded = progress.videoDone + progress.audioDone;
-    const measuredTotal = progress.videoTotal + progress.audioTotal;
-    const allStreamsKnown =
-      (!expectsVideo || progress.videoTotal > 0) && (!expectsAudio || progress.audioTotal > 0);
-    if (allStreamsKnown) {
-      if (measuredTotal > 0) totalBytes = Math.max(measuredTotal, downloaded);
-    } else if (expectedTotal > 0) {
-      totalBytes = Math.max(totalBytes, measuredTotal);
-    }
-    patch({ downloadedBytes: downloaded, totalBytes });
-  };
-  const threads = normalizeThreads(settings.downloadThreads);
+  if (needsMedia) {
+    selected = (await getPlayStreams({
+      bvid: task.bvid,
+      cid: task.cid,
+      qn: task.qn,
+      codec: task.codec,
+      audioOnly: !task.downloadVideo,
+      audioQualityId: task.audioQualityId > 0 ? task.audioQualityId : undefined,
+      cookie: settings.cookie,
+      duration,
+    })).selected;
+    throwIfAborted(signal);
+    if (task.downloadVideo && !selected.video) throw new Error("该视频没有可用的视频流");
+    if (task.saveAudio && !selected.audio) warnings.push("该视频没有可用的音频流，未保存独立音频");
 
-  // 3. 并发下载音视频（任一失败时中断另一个）
-  const inner = new AbortController();
-  const forwardAbort = () => inner.abort();
-  if (signal.aborted) inner.abort();
-  else signal.addEventListener("abort", forwardAbort, { once: true });
-  const downloads: Promise<{ bytes: number; total: number }>[] = [];
-  try {
-    if (!task.audioOnly && selected.video) {
-      downloads.push(
-        downloadMediaFile({
-          label: "视频",
-          sources: [selected.video],
-          destination: videoTmp,
-          headers,
-          threads,
-          signal: inner.signal,
+    const expectsVideo = task.downloadVideo && Boolean(selected.video);
+    const expectsAudio = Boolean(selected.audio);
+    const expectedTotal = (expectsVideo ? (selected.video?.size ?? 0) : 0) + (selected.audio?.size ?? 0);
+    patch({
+      qn: selected.qn,
+      qualityName: selected.label,
+      codec: selected.codec,
+      audioQualityId: selected.audioQuality?.id ?? 0,
+      audioQualityName: selected.audioQuality?.label ?? "自动",
+      totalBytes: expectedTotal,
+    });
+    const headers = buildBiliHeaders(settings.cookie);
+    const threads = normalizeThreads(settings.downloadThreads);
+    const progress = { videoDone: 0, videoTotal: 0, audioDone: 0, audioTotal: 0 };
+    let totalBytes = expectedTotal;
+    const reportProgress = () => {
+      const downloaded = progress.videoDone + progress.audioDone;
+      const measuredTotal = progress.videoTotal + progress.audioTotal;
+      const allStreamsKnown = (!expectsVideo || progress.videoTotal > 0) && (!expectsAudio || progress.audioTotal > 0);
+      if (allStreamsKnown && measuredTotal > 0) totalBytes = Math.max(measuredTotal, downloaded);
+      else if (expectedTotal > 0) totalBytes = Math.max(totalBytes, measuredTotal);
+      patch({ downloadedBytes: downloaded, totalBytes });
+    };
+
+    // 视频包含原音轨；另存音频复用这份临时文件。失败时等全部连接退出再清理。
+    const inner = new AbortController();
+    const forwardAbort = () => inner.abort();
+    if (signal.aborted) inner.abort();
+    else signal.addEventListener("abort", forwardAbort, { once: true });
+    const downloads: Promise<unknown>[] = [];
+    try {
+      if (task.downloadVideo && selected.video) {
+        downloads.push(downloadMediaFile({
+          label: "视频", sources: [selected.video], destination: videoTmp, headers, threads, signal: inner.signal,
           onBytes: (done, total) => {
             progress.videoDone = done;
             progress.videoTotal = total;
             reportProgress();
           },
-        }),
-      );
-    }
-    if (selected.audio) {
-      downloads.push(
-        downloadMediaFile({
-          label: "音频",
-          sources: [selected.audio],
-          destination: audioTmp,
-          headers,
-          threads,
-          signal: inner.signal,
+        }));
+      }
+      if (selected.audio) {
+        downloads.push(downloadMediaFile({
+          label: "音频", sources: [selected.audio], destination: audioTmp, headers, threads, signal: inner.signal,
           onBytes: (done, total) => {
             progress.audioDone = done;
             progress.audioTotal = total;
             reportProgress();
           },
-        }),
-      );
+        }));
+      }
+      await Promise.all(downloads.map((download) => download.catch((error: unknown) => {
+        inner.abort();
+        throw error;
+      })));
+    } finally {
+      await Promise.allSettled(downloads);
+      signal.removeEventListener("abort", forwardAbort);
     }
-    await Promise.all(downloads);
-  } catch (error) {
-    inner.abort();
-    throw error;
-  } finally {
-    signal.removeEventListener("abort", forwardAbort);
-  }
-  throwIfAborted(signal);
-
-  // 下载完成校验
-  const videoDownloadedSize = task.audioOnly ? 0 : await fileSize(videoTmp);
-  if (!task.audioOnly && videoDownloadedSize <= 0) throw new Error("视频流下载为空文件");
-  if (hasAudioTrack) {
-    const audioDownloadedSize = await fileSize(audioTmp);
-    if (audioDownloadedSize <= 0) throw new Error("音频流下载为空文件");
+    throwIfAborted(signal);
+    if (task.downloadVideo && await fileSize(videoTmp) <= 0) throw new Error("视频流下载为空文件");
+    if (selected.audio && await fileSize(audioTmp) <= 0) throw new Error("音频流下载为空文件");
   }
 
   const namingContext: NamingContext = {
-    title,
-    partTitle,
-    bvid: task.bvid,
-    cid: task.cid,
-    page: task.page,
-    qualityName: selected.label,
-    upName,
+    title, partTitle, bvid: task.bvid, cid: task.cid, page: task.page,
+    qualityName: selected?.label ?? task.qualityName, upName,
   };
-
-  // 4. 字幕准备（内嵌 MKV 用；任何失败都降级，不影响下载主流程）
-  const wantEmbed = !task.audioOnly && task.embedSubtitles && ffmpegInfo.available && settings.mergeWithFfmpeg;
-  const subtitleInputs: MkvSubtitleInput[] = [];
-  let embedWarning: string | null = null;
-  if (wantEmbed) {
-    const aid = videoInfo?.aid ?? task.aid;
-    if (aid > 0) {
-      const tracks = await getVideoSubtitles({ aid, cid: task.cid, cookie: settings.cookie, signal });
-      throwIfAborted(signal);
-      const selectedTracks = tracks.slice(0, MAX_EMBED_SUBTITLES);
-      for (let index = 0; index < selectedTracks.length; index += 1) {
-        const track = selectedTracks[index];
-        try {
-          const cues = await downloadSubtitleCues(track, settings.cookie, signal);
-          const srt = cuesToSrt(cues);
-          if (!srt.trim()) {
-            console.warn("[worker] 字幕「" + track.label + "」内容为空，已跳过");
-            continue;
-          }
-          const subtitlePath = path.join(tmpDir, "subtitle-" + index + ".srt");
-          await fs.writeFile(subtitlePath, srt, "utf8");
-          subtitleInputs.push({
-            path: subtitlePath,
-            language: subtitleLanguageCode(track.lang),
-            title: track.label || track.lang,
-          });
-        } catch (error) {
-          if (signal.aborted) throw error;
-          console.warn("[worker] 字幕「" + track.label + "」下载失败，已跳过:", errorMessage(error));
-        }
-      }
-    } else {
-      console.warn("[worker] 缺少 aid，跳过字幕获取");
-    }
-    if (subtitleInputs.length === 0) embedWarning = "未找到可用的 B 站字幕，已跳过字幕内嵌";
-  } else if (task.embedSubtitles && !task.audioOnly) {
-    embedWarning = !settings.mergeWithFfmpeg
-      ? "已在设置中关闭 ffmpeg 合并，无法内嵌字幕"
-      : "未检测到可用的 ffmpeg，无法内嵌字幕";
-  }
-  throwIfAborted(signal);
-
-  // 4.5 弹幕准备：可内嵌为 MKV 的 ASS 软字幕轨道，也可单独保存 XML/ASS 到「弹幕」文件夹
-  const wantEmbedDanmaku = !task.audioOnly && task.embedDanmaku;
-  const wantSaveDanmaku = task.saveDanmaku;
-  let danmaku: DanmakuFetchResult | null = null;
-  let danmakuWarning: string | null = null;
-  if (wantEmbedDanmaku || wantSaveDanmaku) {
-    try {
-      danmaku = await fetchVideoDanmaku({ cid: task.cid, cookie: settings.cookie, signal });
-    } catch (error) {
-      if (signal.aborted) throw error;
-      danmakuWarning = "弹幕获取失败：" + errorMessage(error);
-      console.warn("[worker] 弹幕获取失败，跳过弹幕处理:", errorMessage(error));
-    }
-    if (danmaku && danmaku.entries.length === 0) {
-      danmakuWarning = danmakuWarning ?? "该视频没有可用弹幕";
-    }
-  }
-  let danmakuAssPath: string | null = null;
-  if (danmaku && danmaku.entries.length > 0) {
-    danmakuAssPath = path.join(tmpDir, "danmaku.ass");
-    await fs.writeFile(
-      danmakuAssPath,
-      buildDanmakuAss(danmaku.entries, {
-        fontSize: settings.danmakuFontSize,
-        opacity: settings.danmakuOpacity,
-        duration,
-      }),
-      "utf8",
-    );
-  }
-  const canEmbedDanmaku =
-    wantEmbedDanmaku &&
-    ffmpegInfo.available &&
-    settings.mergeWithFfmpeg &&
-    Boolean(danmakuAssPath);
-  if (wantEmbedDanmaku && !canEmbedDanmaku && !danmakuWarning) {
-    danmakuWarning =
-      ffmpegInfo.available && settings.mergeWithFfmpeg
-        ? "未能生成弹幕字幕，跳过内嵌"
-        : "未检测到可用的 ffmpeg，无法内嵌弹幕";
-  }
-  throwIfAborted(signal);
-
-  // 5. 生成最终文件名（内嵌字幕/弹幕成功时为 .mkv；列表下载时放入列表子文件夹）
-  // 仅音频：Hi-Res 无损输出 .flac，其余音轨（AAC/杜比）统一转封装为 .m4a
-  const audioExtension: OutputExtension = audioKind === "flac" ? ".flac" : ".m4a";
-  const audioFormat: DownloadTask["format"] = audioKind === "flac" ? "flac" : "m4a";
-  // 非 AAC 音轨（Hi-Res 无损/杜比全景声）封装进 MKV 兼容性更好；普通 AAC 视频仍保持 MP4
-  const wantMkv =
-    subtitleInputs.length > 0 || canEmbedDanmaku || (!task.audioOnly && audioKind !== undefined && audioKind !== "aac");
-  const extension: OutputExtension = task.audioOnly ? audioExtension : wantMkv ? ".mkv" : ".mp4";
-  // 列表文件夹：优先使用任务记录的列表名；旧任务（无 listTitle）沿用「多P视频按标题建文件夹」行为
   let listFolder: string | null = null;
   let listIndex: number | null = null;
   if (settings.listFolder) {
     if (task.listTitle) {
       listFolder = task.listTitle;
       listIndex = task.listIndex ?? null;
-    } else if (isMultiPage) {
+    } else if (videoInfo && videoInfo.pages.length > 1) {
       listFolder = title;
       listIndex = task.page;
     }
   }
-  const plan = planOutputPath({
-    downloadDir,
-    namingTemplate: settings.namingTemplate,
-    context: namingContext,
-    extension,
-    folder: listFolder,
-    index: listIndex,
+  const planFor = (extension: OutputExtension) => planOutputPath({
+    downloadDir, namingTemplate: settings.namingTemplate, context: namingContext,
+    extension, folder: listFolder, index: listIndex,
   });
-  if (!task.audioOnly && !hasAudioTrack) {
-    plan.fileName = "无声-" + plan.fileName;
-  }
-  const output = await reserveOutputPath(plan.dir, plan.fileName);
-
-  /** 汇总非致命告警（字幕/弹幕/降级），写入任务 error 字段展示。 */
-  const buildWarning = (): string | null => {
-    const parts = [embedWarning, danmakuWarning].filter((item): item is string => Boolean(item));
-    return parts.length ? parts.join("；") : null;
-  };
-
-  /** 把弹幕 XML/ASS 单独保存到视频同目录的「弹幕」子文件夹。 */
-  const saveDanmakuFiles = async (
-    dir: string,
-    fileName: string,
-  ): Promise<{ count: number; path: string | null }> => {
-    const count = danmaku?.entries.length ?? 0;
-    if (!wantSaveDanmaku || !danmaku || count === 0) return { count, path: null };
-    try {
-      const danmakuDir = path.join(dir, DANMAKU_FOLDER_NAME);
-      await ensureDir(danmakuDir);
-      const base = path.parse(fileName).name;
-      await fs.writeFile(path.join(danmakuDir, base + ".xml"), danmaku.xml, "utf8");
-      await fs.writeFile(
-        path.join(danmakuDir, base + ".ass"),
-        buildDanmakuAss(danmaku.entries, {
-          fontSize: settings.danmakuFontSize,
-          opacity: settings.danmakuOpacity,
-          duration,
-        }),
-        "utf8",
-      );
-      return { count, path: danmakuDir };
-    } catch (error) {
-      console.warn("[worker] 保存弹幕文件失败:", errorMessage(error));
-      return { count, path: null };
-    }
-  };
-
-  // 6. 合并/转封装
-  patch({ status: "merging" });
-  const canMerge = ffmpegInfo.available && settings.mergeWithFfmpeg;
+  const resources = await prepareTaskResources({
+    task, settings, aid: videoInfo?.aid ?? task.aid, duration, tmpDir, canEmbed: canMerge, signal,
+  });
   throwIfAborted(signal);
+  patch({ status: "merging" });
 
-  if (task.audioOnly) {
-    let sourcePath = audioTmp;
-    let audioOutput = output;
-    let audioOutputFormat: DownloadTask["format"] = audioFormat;
-    let audioWarning: string | null = null;
-    if (ffmpegInfo.available) {
-      const remuxed = path.join(tmpDir, "audio" + audioExtension);
-      try {
-        await remuxToContainer({
-          ffmpegPath: settings.ffmpegPath,
-          inputPath: audioTmp,
-          outputPath: remuxed,
-          signal,
-        });
-        sourcePath = remuxed;
-      } catch (error) {
-        console.warn("[worker] 音频转封装失败，直接保存原始 m4s 数据:", errorMessage(error));
-        if (audioKind === "flac") {
-          audioWarning = "无损音轨转封装为 FLAC 失败，已保存原始 m4s 分片";
-        }
-      }
-    } else if (audioKind === "flac") {
-      audioWarning = "未检测到可用的 ffmpeg，无法把 Hi-Res 无损音轨转封装为 FLAC，已保存原始 m4s 分片";
-    }
-    // FLAC 转封装失败时源文件仍是 fMP4 分片，不能伪装成 .flac 保存，改为 .m4s
-    if (audioKind === "flac" && sourcePath === audioTmp) {
-      const m4sPlan = planOutputPath({
-        downloadDir,
-        namingTemplate: settings.namingTemplate,
-        context: namingContext,
-        extension: ".m4s",
-        folder: listFolder,
-        index: listIndex,
-      });
-      audioOutput = await reserveOutputPath(m4sPlan.dir, m4sPlan.fileName);
-      audioOutputFormat = "m4s";
-    }
-    await moveFile(sourcePath, audioOutput.filePath);
-    const size = await fileSize(audioOutput.filePath);
-    const danmakuInfo = await saveDanmakuFiles(audioOutput.dir, audioOutput.fileName);
-    await cleanupTaskTemp(downloadDir, task.id);
-    const audioWarningText = [buildWarning(), audioWarning]
-      .filter((item): item is string => Boolean(item))
-      .join("；");
-    return {
-      status: "completed",
-      error: audioWarningText || null,
-      filePath: audioOutput.filePath,
-      fileName: audioOutput.fileName,
-      fileSize: size,
-      format: audioOutputFormat,
-      qn: selected.qn,
-      qualityName: selected.label,
-      codec: selected.codec,
-      audioQualityId,
-      audioQualityName,
-      subtitleCount: 0,
-      danmakuCount: danmakuInfo.count,
-      danmakuPath: danmakuInfo.path,
-    };
-  }
+  // 完成前发布的文件全部登记；取消/保存失败时只回滚本次新建文件，保留可续传的源文件。
+  const published = new Set<string>();
+  const register = (file: { filePath: string }) => { published.add(file.filePath); };
+  const savedFiles: SavedTaskFile[] = [];
+  let mainFile: Omit<SavedTaskFile, "kind"> | null = null;
+  let format: DownloadTask["format"] = task.format;
+  let subtitleCount = 0;
+  let videoFilePath: string | null = null;
+  let audioFilePath: string | null = null;
+  let resourceDir = planFor(".mp4").dir;
+  let resourceName = planFor(".mp4").fileName;
 
-  const hasAudio = hasAudioTrack;
-  if (canMerge) {
-    // 6.1 有字幕：优先内嵌字幕输出 MKV
-    if (wantMkv) {
-      const mergedMkv = path.join(tmpDir, "merged.mkv");
-      try {
-        const mkvSubtitles: MkvSubtitleInput[] = [...subtitleInputs];
-        if (canEmbedDanmaku && danmakuAssPath) {
-          mkvSubtitles.push({ path: danmakuAssPath, language: "chi", title: "弹幕", codec: "ass" });
-        }
-        await mergeDashToMkv({
-          ffmpegPath: settings.ffmpegPath,
-          videoPath: videoTmp,
-          audioPath: hasAudio ? audioTmp : null,
-          subtitles: mkvSubtitles,
-          outputPath: mergedMkv,
-          signal,
-        });
-        await moveFile(mergedMkv, output.filePath);
-        const size = await fileSize(output.filePath);
-        const danmakuInfo = await saveDanmakuFiles(output.dir, output.fileName);
-        await cleanupTaskTemp(downloadDir, task.id);
-        return {
-          status: "completed",
-          error: buildWarning(),
-          filePath: output.filePath,
-          fileName: output.fileName,
-          fileSize: size,
-          format: "mkv",
-          qn: selected.qn,
-          qualityName: selected.label,
-          codec: selected.codec,
-          audioQualityId,
-          audioQualityName,
-          subtitleCount: subtitleInputs.length,
-          danmakuCount: danmakuInfo.count,
-          danmakuPath: danmakuInfo.path,
-        };
-      } catch (error) {
-        if (signal.aborted) throw error;
-        console.warn("[worker] 字幕/弹幕内嵌合并失败，回退 MP4:", errorMessage(error));
-        const failedParts = [
-          subtitleInputs.length > 0 ? "字幕" : "",
-          canEmbedDanmaku ? "弹幕" : "",
-        ]
-          .filter(Boolean)
-          .join("/");
-        // 仅因高音质音轨（Hi-Res/杜比）触发 MKV 时没有字幕/弹幕，提示改为容器回退
-        embedWarning = failedParts ? failedParts + "内嵌合并失败，已按 MP4 保存" : "MKV 封装失败，已按 MP4 保存";
-      }
-    }
-
-    // 6.2 普通 MP4 合并（含内嵌失败后的回退）；原预留名是 .mkv 时重新按 .mp4 预留
-    let mp4Target = output;
-    if (wantMkv) {
-      const mp4Plan = planOutputPath({
-        downloadDir,
-        namingTemplate: settings.namingTemplate,
-        context: namingContext,
-        extension: ".mp4",
-        folder: listFolder,
-        index: listIndex,
-      });
-      if (!hasAudioTrack) mp4Plan.fileName = "无声-" + mp4Plan.fileName;
-      mp4Target = await reserveOutputPath(mp4Plan.dir, mp4Plan.fileName);
-    }
-    const merged = path.join(tmpDir, "merged.mp4");
-    try {
-      if (hasAudio) {
-        await mergeDashToMp4({
-          ffmpegPath: settings.ffmpegPath,
-          videoPath: videoTmp,
-          audioPath: audioTmp,
-          outputPath: merged,
-          signal,
-        });
-      } else {
-        await remuxToContainer({
-          ffmpegPath: settings.ffmpegPath,
-          inputPath: videoTmp,
-          outputPath: merged,
-          signal,
-        });
-      }
-      await moveFile(merged, mp4Target.filePath);
-      const size = await fileSize(mp4Target.filePath);
-      const danmakuInfo = await saveDanmakuFiles(mp4Target.dir, mp4Target.fileName);
-      await cleanupTaskTemp(downloadDir, task.id);
-      return {
-        status: "completed",
-        error: buildWarning(),
-        filePath: mp4Target.filePath,
-        fileName: mp4Target.fileName,
-        fileSize: size,
-        format: "mp4",
-        qn: selected.qn,
-        qualityName: selected.label,
-        codec: selected.codec,
-        audioQualityId,
-        audioQualityName,
-        subtitleCount: 0,
-        danmakuCount: danmakuInfo.count,
-        danmakuPath: danmakuInfo.path,
-      };
-    } catch (error) {
-      if (signal.aborted) throw error;
-      console.warn("[worker] ffmpeg 合并失败，降级为分别保存:", errorMessage(error));
-    }
-  }
-
-  // 7. 降级：ffmpeg 不可用/合并失败 -> 分别保存音视频文件
-  const degradedPlan = planOutputPath({
-    downloadDir,
-    namingTemplate: settings.namingTemplate,
-    context: namingContext,
-    extension: ".mp4",
-    folder: listFolder,
-    index: listIndex,
-  });
-  if (!task.audioOnly && !hasAudioTrack) degradedPlan.fileName = "无声-" + degradedPlan.fileName;
-  const baseName = degradedPlan.fileName.replace(/\.mp4$/i, "");
-  const videoOutput = await reserveOutputPath(degradedPlan.dir, baseName + ".video.m4s");
-  await moveFile(videoTmp, videoOutput.filePath);
-  let totalSize = await fileSize(videoOutput.filePath);
-  let audioOutputPath: string | null = null;
-  if (hasAudio) {
-    const audioOutput = await reserveOutputPath(degradedPlan.dir, baseName + ".audio.m4s");
-    await moveFile(audioTmp, audioOutput.filePath);
-    audioOutputPath = audioOutput.filePath;
-    totalSize += await fileSize(audioOutput.filePath);
-  }
-  // 降级时视频文件名为 <name>.video.m4s；弹幕文件改用原始 <name> 作为 basename，避免出现 <name>.video.xml
-  const danmakuInfo = await saveDanmakuFiles(videoOutput.dir, degradedPlan.fileName);
-  await cleanupTaskTemp(downloadDir, task.id);
-  const fallbackWarning = !settings.mergeWithFfmpeg
-    ? "已在设置中关闭 ffmpeg 合并，已分别保存音视频文件"
-    : ffmpegInfo.available
-      ? "ffmpeg 合并失败，已分别保存音视频文件"
-      : "未检测到可用的 ffmpeg，已分别保存音视频文件";
-  const warning = [buildWarning(), fallbackWarning].filter((item): item is string => Boolean(item)).join("；");
-  return {
-    status: "completed",
-    error: warning || null,
-    filePath: videoOutput.filePath,
-    fileName: videoOutput.fileName,
-    fileSize: totalSize,
-    videoFilePath: videoOutput.filePath,
-    audioFilePath: audioOutputPath,
-    format: "m4s",
-    qn: selected.qn,
-    qualityName: selected.label,
-    codec: selected.codec,
-    audioQualityId,
-    audioQualityName,
-    subtitleCount: 0,
-    danmakuCount: danmakuInfo.count,
-    danmakuPath: danmakuInfo.path,
+  const saveMedia = async (source: string, extension: OutputExtension, silent = false) => {
+    const plan = planFor(extension);
+    if (silent) plan.fileName = "无声-" + plan.fileName;
+    const file = await saveOutputFile(source, plan.dir, plan.fileName, signal);
+    register(file);
+    return file;
   };
+
+  try {
+    const hasAudio = Boolean(selected?.audio);
+    const audioKind = selected?.audioQuality?.kind;
+    if (task.downloadVideo) {
+      const wantMkv = resources.subtitles.length > 0 || Boolean(resources.danmakuSubtitle) ||
+        (audioKind !== undefined && audioKind !== "aac");
+      if (canMerge && wantMkv) {
+        const merged = path.join(tmpDir, "merged.mkv");
+        let mergedSuccessfully = false;
+        try {
+          await mergeDashToMkv({
+            ffmpegPath: settings.ffmpegPath, videoPath: videoTmp, audioPath: hasAudio ? audioTmp : null,
+            subtitles: [...resources.subtitles, ...(resources.danmakuSubtitle ? [resources.danmakuSubtitle] : [])],
+            outputPath: merged, signal,
+          });
+          throwIfAborted(signal);
+          mergedSuccessfully = true;
+        } catch (error) {
+          throwIfAborted(signal);
+          warnings.push(resources.subtitles.length > 0 || resources.danmakuSubtitle
+            ? "字幕/弹幕内嵌合并失败，未内嵌到视频" : "MKV 封装失败");
+          console.warn("[worker] MKV 合并失败，尝试 MP4:", errorMessage(error));
+        }
+        // 失败的 ffmpeg 也可能留下半成品，只有明确成功才允许发布。
+        if (mergedSuccessfully) {
+          mainFile = await saveMedia(merged, ".mkv", !hasAudio);
+          format = "mkv";
+          subtitleCount = resources.subtitles.length;
+        }
+      }
+      if (canMerge && !mainFile) {
+        const merged = path.join(tmpDir, "merged.mp4");
+        let mergedSuccessfully = false;
+        try {
+          if (hasAudio) {
+            await mergeDashToMp4({
+              ffmpegPath: settings.ffmpegPath, videoPath: videoTmp, audioPath: audioTmp, outputPath: merged, signal,
+            });
+          } else {
+            await remuxToContainer({ ffmpegPath: settings.ffmpegPath, inputPath: videoTmp, outputPath: merged, signal });
+          }
+          throwIfAborted(signal);
+          mergedSuccessfully = true;
+        } catch (error) {
+          throwIfAborted(signal);
+          console.warn("[worker] MP4 合并失败，分别保存音视频:", errorMessage(error));
+        }
+        if (mergedSuccessfully) {
+          mainFile = await saveMedia(merged, ".mp4", !hasAudio);
+          format = "mp4";
+        }
+      }
+      if (!mainFile) {
+        const plan = planFor(".mp4");
+        if (!hasAudio) plan.fileName = "无声-" + plan.fileName;
+        const base = path.parse(plan.fileName).name;
+        mainFile = await saveOutputFile(videoTmp, plan.dir, base + ".video.m4s", signal);
+        register(mainFile);
+        videoFilePath = mainFile.filePath;
+        if (hasAudio) {
+          const audio = await saveOutputFile(audioTmp, plan.dir, base + ".audio.m4s", signal);
+          register(audio);
+          audioFilePath = audio.filePath;
+          mainFile.fileSize += audio.fileSize;
+        }
+        format = "m4s";
+        resourceName = plan.fileName;
+        const reason = !settings.mergeWithFfmpeg ? "已在设置中关闭 ffmpeg 合并" :
+          ffmpegAvailable ? "ffmpeg 合并失败" : "未检测到可用的 ffmpeg";
+        warnings.push(reason + (hasAudio ? "，已分别保存音视频分片" : "，已保存视频分片"));
+      } else {
+        resourceName = mainFile.fileName;
+      }
+      resourceDir = path.dirname(mainFile.filePath);
+    }
+
+    if (task.saveAudio && hasAudio) {
+      try {
+        const prepared = await prepareAudioOutput({
+          source: audioTmp, tmpDir, kind: audioKind, ffmpegAvailable, ffmpegPath: settings.ffmpegPath, signal,
+        });
+        const plan = planFor(("." + prepared.format) as OutputExtension);
+        const file = await saveResourceFile(prepared.source, plan.dir, plan.fileName, "audio", signal);
+        register(file);
+        savedFiles.push(file);
+        if (prepared.warning) warnings.push(prepared.warning);
+        if (!mainFile) {
+          mainFile = file;
+          format = prepared.format;
+          resourceDir = path.dirname(file.filePath);
+          resourceName = file.fileName;
+        }
+      } catch (error) {
+        throwIfAborted(signal);
+        warnings.push("独立音频保存失败：" + errorMessage(error));
+      }
+    }
+
+    const resourceResult = await resources.save(resourceDir, resourceName, register);
+    savedFiles.push(...resourceResult.savedFiles);
+    warnings.push(...resources.warnings);
+    if (!mainFile && savedFiles.length > 0) {
+      mainFile = savedFiles[0];
+      format = path.extname(mainFile.fileName).slice(1) as DownloadTask["format"];
+    }
+    throwIfAborted(signal);
+    if (!mainFile) throw new Error(["未能保存任何选中的资源", ...warnings].join("；"));
+    await cleanupTaskTemp(downloadDir, task.id);
+    throwIfAborted(signal);
+    return {
+      status: "completed", error: warnings.length ? warnings.join("；") : null,
+      ...mainFile, format, videoFilePath, audioFilePath, savedFiles, subtitleCount,
+      danmakuCount: resourceResult.danmakuCount, danmakuPath: resourceResult.danmakuPath,
+      ...(selected ? {
+        qn: selected.qn, qualityName: selected.label, codec: selected.codec,
+        audioQualityId: selected.audioQuality?.id ?? 0, audioQualityName: selected.audioQuality?.label ?? "自动",
+      } : {}),
+    };
+  } catch (error) {
+    await Promise.all([...published].map((file) => fs.rm(file, { force: true }).catch(() => undefined)));
+    throw error;
+  }
 }

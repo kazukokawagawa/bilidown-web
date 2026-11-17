@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { api, getErrorMessage } from "@/lib/api-client";
+import { hasDownloadSelection } from "@/lib/download-selection";
 import { selectionKey } from "@/lib/selection";
 import type {
   AudioQualityOption,
@@ -10,6 +11,7 @@ import type {
   CollectionEpisode,
   CollectionSection,
   CreateTaskInput,
+  DownloadSelection,
   DownloadTask,
   ParsedInput,
   QualityOption,
@@ -60,7 +62,7 @@ function countEpisodes(collection: VideoCollection | null): number {
   return count;
 }
 
-export interface UseVideoResult {
+export interface UseVideoResult extends DownloadSelection {
   /** 输入框内容 */
   input: string;
   setInput: (value: string) => void;
@@ -94,7 +96,6 @@ export interface UseVideoResult {
   audioOnly: boolean;
   embedSubtitles: boolean;
   embedDanmaku: boolean;
-  saveDanmaku: boolean;
   /** 设置项：列表下载时按列表名创建子文件夹（仅用于界面展示） */
   listFolder: boolean;
   parsing: boolean;
@@ -110,8 +111,9 @@ export interface UseVideoResult {
   selectCodec: (codec: Codec) => void;
   /** 选择音频质量（0 = 自动），并立即按当前清晰度/编码重新取流，刷新「实际音轨/预估大小」 */
   selectAudioQuality: (id: number) => void;
-  /** 切换仅音频模式（会影响自动音轨的选择：仅音频自动优先无损/杜比），切换后立即重新取流 */
-  setAudioOnly: (value: boolean) => void;
+  setDownloadVideo: (value: boolean) => void;
+  setSaveAudio: (value: boolean) => void;
+  setSaveSubtitles: (value: boolean) => void;
   setEmbedSubtitles: (value: boolean) => void;
   setEmbedDanmaku: (value: boolean) => void;
   setSaveDanmaku: (value: boolean) => void;
@@ -132,8 +134,11 @@ export function useVideo(): UseVideoResult {
   const [audioQualityId, setAudioQualityIdState] = useState(0);
   const [selectedPages, setSelectedPages] = useState<VideoPage[]>([]);
   const [selectedEpisodes, setSelectedEpisodes] = useState<CollectionEpisode[]>([]);
-  // 内部 setter 改名，对外暴露的 setAudioOnly 是需要重新取流的回调（见下方）
-  const [audioOnly, setAudioOnlyState] = useState(false);
+  const [downloadVideo, setDownloadVideoState] = useState(true);
+  const [saveAudio, setSaveAudioState] = useState(false);
+  const [saveSubtitles, setSaveSubtitles] = useState(false);
+  const audioOnly = !downloadVideo && saveAudio;
+  const needsMedia = downloadVideo || saveAudio;
   const [embedSubtitles, setEmbedSubtitles] = useState(false);
   const [embedDanmaku, setEmbedDanmaku] = useState(false);
   const [saveDanmaku, setSaveDanmaku] = useState(false);
@@ -253,7 +258,9 @@ export function useVideo(): UseVideoResult {
           setSelectedQn(null);
           setSelectedCodec(null);
         }
-        toast.error("获取清晰度失败：" + getErrorMessage(error));
+        toast.error("获取音视频信息失败：" + getErrorMessage(error), {
+          description: "仍可关闭视频和独立音频，仅保存字幕或弹幕。",
+        });
         return null;
       } finally {
         if (seq === streamsSeq.current) setStreamsLoading(false);
@@ -274,7 +281,7 @@ export function useVideo(): UseVideoResult {
       page: VideoPage | null,
       options?: { qn?: number | null; codec?: Codec | null; audioOnly?: boolean; audioQualityId?: number | null },
     ) => {
-      if (!video || !page) return;
+      if (!video || !page || !needsMedia) return;
       if (streamsCidRef.current === page.cid) return;
       streamsCidRef.current = page.cid;
       void loadStreams(video.bvid, page.cid, {
@@ -284,7 +291,7 @@ export function useVideo(): UseVideoResult {
         audioQualityId: options?.audioQualityId ?? audioQualityId,
       });
     },
-    [video, selectedQn, selectedCodec, audioOnly, audioQualityId, loadStreams],
+    [video, selectedQn, selectedCodec, audioOnly, audioQualityId, needsMedia, loadStreams],
   );
 
   const parse = useCallback(
@@ -327,7 +334,9 @@ export function useVideo(): UseVideoResult {
         setSelectedStream(null);
         setSelectedQn(null);
         setSelectedCodec(null);
-        setAudioOnlyState(false);
+        setDownloadVideoState(true);
+        setSaveAudioState(false);
+        setSaveSubtitles(false);
         // 解析新视频时恢复设置页的默认音频质量（0 = 自动）
         setAudioQualityIdState(defaults.audioQualityId ?? 0);
         setEmbedSubtitles(defaults.embedSubtitles);
@@ -456,20 +465,38 @@ export function useVideo(): UseVideoResult {
     [video, primaryPage, selectedQn, selectedCodec, audioOnly, loadStreams],
   );
 
-  /** 切换仅音频：audioOnly 会影响自动音轨的选择（优先无损/杜比），切换后立即重新取流。 */
-  const setAudioOnly = useCallback(
-    (value: boolean) => {
-      setAudioOnlyState(value);
+  /** 资源选择不依赖取流成功；只保存字幕/弹幕时忽略仍在进行的取流请求。 */
+  const updateMediaSelection = useCallback(
+    (nextDownloadVideo: boolean, nextSaveAudio: boolean) => {
+      setDownloadVideoState(nextDownloadVideo);
+      setSaveAudioState(nextSaveAudio);
+      if (!nextDownloadVideo && !nextSaveAudio) {
+        streamsSeq.current += 1;
+        streamsCidRef.current = null;
+        setStreamsLoading(false);
+        setSelectedStream(null);
+        return;
+      }
       if (!video || !primaryPage) return;
+      streamsCidRef.current = primaryPage.cid;
       void loadStreams(video.bvid, primaryPage.cid, {
         qn: selectedQn,
         codec: selectedCodec,
-        audioOnly: value,
+        audioOnly: !nextDownloadVideo && nextSaveAudio,
         audioQualityId,
-        preserveVideoSelection: true,
       });
     },
     [video, primaryPage, selectedQn, selectedCodec, audioQualityId, loadStreams],
+  );
+
+  const setDownloadVideo = useCallback(
+    (value: boolean) => updateMediaSelection(value, saveAudio),
+    [updateMediaSelection, saveAudio],
+  );
+
+  const setSaveAudio = useCallback(
+    (value: boolean) => updateMediaSelection(downloadVideo, value),
+    [updateMediaSelection, downloadVideo],
   );
 
   const createDownloads = useCallback(async (): Promise<DownloadTask[]> => {
@@ -477,10 +504,17 @@ export function useVideo(): UseVideoResult {
       toast.error("请先勾选要下载的分P或合集剧集");
       return [];
     }
-    if (selectedQn === null || selectedCodec === null) {
-      toast.error("清晰度或编码信息尚未就绪，请稍候重试");
+    const selection = { downloadVideo, saveAudio, saveSubtitles, saveDanmaku };
+    if (!hasDownloadSelection(selection)) {
+      toast.error("请至少选择一种要保存的资源");
       return [];
     }
+    if (needsMedia && (streamsLoading || !selectedStream || (downloadVideo && (selectedQn === null || selectedCodec === null)))) {
+      toast.error("音视频信息尚未就绪，请稍候重试，或只选择字幕与弹幕");
+      return [];
+    }
+    const taskQn = selectedQn ?? defaultsRef.current.qn ?? 80;
+    const taskCodec = selectedCodec ?? defaultsRef.current.codec ?? "avc";
     const collection = video.collection;
     const hasMultiplePages = video.pages.length > 1;
     /** 合集剧集 id -> 展平后的 1-based 序号 */
@@ -516,15 +550,15 @@ export function useVideo(): UseVideoResult {
           partTitle: page.title,
           cover: video.cover,
           upName: video.owner.name,
-          qn: selectedQn,
-          codec: selectedCodec,
+          qn: taskQn,
+          codec: taskCodec,
           audioOnly,
+          ...selection,
           audioQualityId: audioQualityId > 0 ? audioQualityId : null,
-          embedSubtitles: audioOnly ? false : embedSubtitles,
+          embedSubtitles: downloadVideo && embedSubtitles,
           listTitle: hasMultiplePages ? video.title : null,
           listIndex: page.page,
-          embedDanmaku: !audioOnly && embedDanmaku,
-          saveDanmaku,
+          embedDanmaku: downloadVideo && embedDanmaku,
           sourceUrl:
             "https://www.bilibili.com/video/" + video.bvid + (page.page > 1 ? "?p=" + String(page.page) : ""),
         },
@@ -544,15 +578,15 @@ export function useVideo(): UseVideoResult {
           partTitle: episode.title,
           cover: episode.cover || video.cover,
           upName: video.owner.name,
-          qn: selectedQn,
-          codec: selectedCodec,
+          qn: taskQn,
+          codec: taskCodec,
           audioOnly,
+          ...selection,
           audioQualityId: audioQualityId > 0 ? audioQualityId : null,
-          embedSubtitles: audioOnly ? false : embedSubtitles,
+          embedSubtitles: downloadVideo && embedSubtitles,
           listTitle: collection?.title ?? null,
           listIndex: episodeIndexes.get(episode.id) ?? null,
-          embedDanmaku: !audioOnly && embedDanmaku,
-          saveDanmaku,
+          embedDanmaku: downloadVideo && embedDanmaku,
           sourceUrl: episode.sourceUrl ?? "https://www.bilibili.com/video/" + episode.bvid,
         },
       });
@@ -589,6 +623,12 @@ export function useVideo(): UseVideoResult {
     selectedEpisodes,
     selectedQn,
     selectedCodec,
+    selectedStream,
+    streamsLoading,
+    downloadVideo,
+    saveAudio,
+    saveSubtitles,
+    needsMedia,
     audioOnly,
     audioQualityId,
     embedSubtitles,
@@ -618,10 +658,9 @@ export function useVideo(): UseVideoResult {
   const canDownload =
     video !== null &&
     totalSelected > 0 &&
-    selectedQn !== null &&
-    selectedCodec !== null &&
+    hasDownloadSelection({ downloadVideo, saveAudio, saveSubtitles, saveDanmaku }) &&
+    (!needsMedia || (!streamsLoading && selectedStream !== null && (!downloadVideo || (selectedQn !== null && selectedCodec !== null)))) &&
     !parsing &&
-    !streamsLoading &&
     !creating;
 
   return {
@@ -644,6 +683,9 @@ export function useVideo(): UseVideoResult {
     audioQualities,
     selectedAudioQuality,
     audioOnly,
+    downloadVideo,
+    saveAudio,
+    saveSubtitles,
     embedSubtitles,
     embedDanmaku,
     saveDanmaku,
@@ -660,7 +702,9 @@ export function useVideo(): UseVideoResult {
     selectQn,
     selectCodec,
     selectAudioQuality,
-    setAudioOnly,
+    setDownloadVideo,
+    setSaveAudio,
+    setSaveSubtitles,
     setEmbedSubtitles,
     setEmbedDanmaku,
     setSaveDanmaku,

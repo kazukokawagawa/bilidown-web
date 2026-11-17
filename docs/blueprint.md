@@ -66,7 +66,7 @@
 | GET /api/tasks/events | SSE（见 §4） |
 | GET /api/tasks/export | JSON { version: 1, exportedAt, tasks }（attachment） |
 | POST /api/tasks/import | body 同上 → { imported } |
-| GET /api/tasks/[id]/file | 已完成后文件下载（支持 Range，Content-Disposition） |
+| GET /api/tasks/[id]/file | 已完成后主文件下载；`?file=<索引>` 下载 `savedFiles` 中的独立音频、字幕或弹幕；`?part=video\|audio` 下载未合并分片（均支持 Range、Content-Disposition） |
 | POST /api/tasks/[id]/reveal | { path }（浏览器不能开资源管理器，UI 显示/复制） |
 
 ### 2.3 设置与系统
@@ -86,20 +86,23 @@
 - AudioQualityOption：{ id: number, label: string, kind: 'aac' | 'dolby' | 'flac', bandwidth?: number, needsLogin: boolean }（0/缺省 = 自动）
 - StreamDetail：{ qn, label, video?: { url, backupUrls[], size?, bandwidth? }, audio?: { url, backupUrls[], size?, bandwidth? }, audioOnly, audioQuality?: AudioQualityOption }
 - TaskStatus：queued / downloading / merging / completed / error / paused / cancelled
-- DownloadTask：id bvid aid cid page title partTitle cover upName qn qualityName codec audioQualityId audioQualityName format(mp4/m4a/m4s/mkv/flac) status progress downloadedBytes totalBytes speed filePath fileName fileSize error createdAt updatedAt startedAt finishedAt sourceUrl audioOnly
+- DownloadSelection：{ downloadVideo, saveAudio, saveSubtitles, saveDanmaku }，均为 boolean；可组合选择，至少一项为 true。downloadVideo 包含原音轨，saveAudio 表示额外保存独立音频。
+- SavedTaskFile：{ kind: 'audio' | 'subtitle' | 'danmaku', filePath, fileName, fileSize }。
+- DownloadTask：id bvid aid cid page title partTitle cover upName qn qualityName codec audioQualityId audioQualityName format(mp4/m4a/m4s/mkv/flac/srt/xml/ass) status progress downloadedBytes totalBytes speed filePath fileName fileSize error createdAt updatedAt startedAt finishedAt sourceUrl audioOnly；另含 DownloadSelection 四个选项和 savedFiles[]。仅资源任务以首个实际保存的文件作为主文件，savedFiles 包含全部独立资源。
 - AppSettings：downloadDir namingTemplate maxConcurrent defaultQn defaultAudioQualityId preferCodec mergeWithFfmpeg ffmpegPath cookie proxy theme clipboardWatch autoCheckUpdate saveTaskHistory deleteTempAfterMerge
 - PublicSettings：Omit<AppSettings, 'cookie'> & { loggedIn: boolean, cookiePreview?: { DedeUserID?: string } }
 - BiliCookie：{ SESSDATA?, bili_jct?, DedeUserID?, DedeUserID__ckMd5?, sid?, buvid3? }
 - BiliUser：{ mid, name, face, isLogin, vipStatus? }
 - SearchVideoItem：{ type:'video', bvid, aid, title, cover, author, mid, duration, play, danmaku, pubdate, description }
 - SearchUserItem：{ type:'user', mid, name, face, fans, videos, sign }
-- CreateTaskInput：{ bvid, aid, cid, page, title, partTitle, cover, upName, qn, codec, audioOnly, audioQualityId?, sourceUrl }
+- CreateTaskInput：{ bvid, aid, cid, page, title, partTitle, cover, upName, qn, codec, audioOnly?, audioQualityId?, sourceUrl, downloadVideo?, saveAudio?, saveSubtitles?, saveDanmaku?, embedSubtitles?, embedDanmaku?, listTitle?, listIndex? }；新选项优先，旧请求由 audioOnly 推导 downloadVideo/saveAudio；关闭视频时禁止内嵌。
 
 ## 4. 下载引擎（backend 实现）
 
 - 单例 TaskManager 挂 globalThis（避免 dev 热更新重复实例）：内存 Map + 启动时从 data/tasks.json 恢复（downloading/merging 重置为 paused）。
 - 队列按 maxConcurrent 启动；每个 worker 独立 AbortController。
 - worker 步骤：
+  - 仅字幕/弹幕任务跳过播放流解析与音视频下载，也不检测 ffmpeg；独立字幕保存所有可用语言的 SRT，弹幕保存 XML + ASS；只请求的资源全部不可用时任务失败，部分资源可用时保留成功文件并提示缺失原因。
   1. 用当前 settings.cookie 重新调 playurl（不信任客户端过期 URL），按 qn+codec 选视频流、按 audioQualityId 选音频流（0/缺省 = 自动：仅音频优先 Hi-Res 无损 > 杜比全景声 > 最佳 AAC，视频优先最佳 AAC > Hi-Res > 杜比；请求的音轨不可用时回退自动）；
   2. 下载 video/audio 到 downloads/.tmp/<taskId>/video.m4s 与 audio.m4s，fetch 带 Referer: https://www.bilibili.com、User-Agent、Cookie；支持 backupUrl 切换、Range 续传（resume）；
   3. 进度：Content-Length 计算 total，节流 500ms emit；速度用最近 2s 采样；
@@ -131,7 +134,7 @@
 
 1. 大输入框 + 解析按钮（支持 BV/AV/链接/b23 短链/ep/ss）；粘贴按钮（Clipboard API）；回车触发。
 2. 视频卡片：封面、标题、UP主、播放/点赞/收藏、简介、分P列表（默认第一P）。
-3. 清晰度 Select（/api/bili/streams；未登录高清置灰并提示登录）、编码 Select、音频质量 Select（自动 / Hi-Res 无损 / 杜比全景声 / 192K / 132K / 64K；杜比/Hi-Res 需大会员）、仅下载音频 Switch。
+3. 可组合选择视频（含音轨）、独立音频、SRT 字幕、XML/ASS 弹幕；关闭视频后可仅下载选中资源。清晰度和编码仅用于视频，音频质量用于视频音轨或独立音频；内嵌选项仅在视频开启时可用。纯字幕/弹幕任务不受播放流加载失败影响；全部取消时禁止创建任务。
 4. 开始下载 → POST /api/tasks → toast + 跳转下载页；在线预览用官方 iframe：https://player.bilibili.com/player.html?bvid=<bvid>&page=<page>&high_quality=1&danmaku=0
 5. 底部最近任务 3 条（use-tasks 简单进度条）。
 

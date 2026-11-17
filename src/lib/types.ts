@@ -207,7 +207,23 @@ export type TaskStatus =
   | "paused"
   | "cancelled";
 
-export interface DownloadTask {
+/** 可组合的保存内容；视频选项包含原音轨，saveAudio 额外生成独立音频文件。 */
+export interface DownloadSelection {
+  downloadVideo: boolean;
+  saveAudio: boolean;
+  saveSubtitles: boolean;
+  saveDanmaku: boolean;
+}
+
+/** 独立保存的资源文件（包含仅资源任务的主文件）。 */
+export interface SavedTaskFile {
+  kind: "audio" | "subtitle" | "danmaku";
+  filePath: string;
+  fileName: string;
+  fileSize: number;
+}
+
+export interface DownloadTask extends DownloadSelection {
   id: string;
   bvid: string;
   aid: number;
@@ -225,7 +241,7 @@ export interface DownloadTask {
   /** 音频流质量名称（如「192K」「Hi-Res 无损」；自动时为「自动」） */
   audioQualityName: string;
   /** 最终文件容器；embedSubtitles 生效且找到字幕时为 mkv，Hi-Res 无损音轨为 flac */
-  format: "mp4" | "m4a" | "m4s" | "mkv" | "flac";
+  format: "mp4" | "m4a" | "m4s" | "mkv" | "flac" | "srt" | "xml" | "ass";
   status: TaskStatus;
   progress: number;
   downloadedBytes: number;
@@ -244,7 +260,9 @@ export interface DownloadTask {
   startedAt: number | null;
   finishedAt: number | null;
   sourceUrl: string;
+  /** 兼容旧版：等于 !downloadVideo && saveAudio。 */
   audioOnly: boolean;
+  savedFiles: SavedTaskFile[];
   /** 是否请求把 B 站字幕内嵌进 MKV（最终以 subtitleCount 为准） */
   embedSubtitles: boolean;
   /** 实际内嵌的字幕轨道数（0 表示未内嵌） */
@@ -255,8 +273,6 @@ export interface DownloadTask {
   listIndex: number | null;
   /** 是否把弹幕内嵌为视频的 ASS 软字幕轨道（输出 MKV） */
   embedDanmaku: boolean;
-  /** 是否把弹幕文件（XML + ASS）单独保存到「弹幕」子文件夹 */
-  saveDanmaku: boolean;
   /** 实际获取到的弹幕条数（0 表示没有弹幕/未获取） */
   danmakuCount: number;
   /** 单独保存弹幕时的弹幕文件夹绝对路径 */
@@ -274,7 +290,14 @@ export interface CreateTaskInput {
   upName: string;
   qn: number;
   codec: Codec;
-  audioOnly: boolean;
+  /** 旧版仅音频选项；新请求可直接指定 downloadVideo / saveAudio。 */
+  audioOnly?: boolean;
+  /** 缺省兼容旧版：!audioOnly；关闭后可只保存所选资源。 */
+  downloadVideo?: boolean;
+  /** 是否单独保存音频，缺省兼容旧版 audioOnly。 */
+  saveAudio?: boolean;
+  /** 是否单独保存所有可用语言的 SRT 字幕，不依赖 ffmpeg。 */
+  saveSubtitles?: boolean;
   /** 可选：音频质量 id（0 或缺省表示自动，按设置与登录权限选择最佳音轨） */
   audioQualityId?: number | null;
   sourceUrl: string;

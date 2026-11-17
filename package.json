@@ -13,6 +13,7 @@
     "build": "next build && node scripts/prepare-standalone.mjs",
     "start": "node scripts/start-standalone.mjs",
     "lint": "eslint",
+    "test:downloads": "node scripts/test-download-contracts.mjs && node scripts/test-download-files.mjs && node --test scripts/test-download-worker.cjs",
     "electron:dev": "node scripts/prepare-ffmpeg-wasm.mjs && concurrently -k -n NEXT,ELECTRON -c cyan,magenta \"next dev -p 3100\" \"wait-on http://127.0.0.1:3100 && electron .\"",
     "electron:start": "cross-env BILIDOWN_EMBEDDED=1 electron .",
     "electron:smoke": "cross-env BILIDOWN_EMBEDDED=1 electron . --smoke-test",

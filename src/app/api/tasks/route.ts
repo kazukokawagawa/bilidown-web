@@ -51,6 +51,9 @@ export async function POST(request: Request) {
     const cover = optionalString(body, "cover", "", 2000) ?? "";
     const upName = optionalString(body, "upName", "", 200) ?? "";
     const audioOnly = optionalBoolean(body, "audioOnly", false);
+    const downloadVideo = optionalBoolean(body, "downloadVideo", !audioOnly);
+    const saveAudio = optionalBoolean(body, "saveAudio", audioOnly);
+    const saveSubtitles = optionalBoolean(body, "saveSubtitles", false);
     const embedSubtitles = optionalBoolean(body, "embedSubtitles", settings.embedSubtitles);
     const embedDanmaku = optionalBoolean(body, "embedDanmaku", settings.embedDanmaku);
     const saveDanmaku = optionalBoolean(body, "saveDanmaku", settings.saveDanmaku);
@@ -75,6 +78,9 @@ export async function POST(request: Request) {
       qn,
       codec,
       audioOnly,
+      downloadVideo,
+      saveAudio,
+      saveSubtitles,
       audioQualityId,
       sourceUrl,
       embedSubtitles,

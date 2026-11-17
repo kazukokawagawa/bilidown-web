@@ -55,7 +55,9 @@ export function HomeContent() {
     audioQualities,
     audioQualityId,
     selectedAudioQuality,
-    audioOnly,
+    downloadVideo,
+    saveAudio,
+    saveSubtitles,
     embedSubtitles,
     embedDanmaku,
     saveDanmaku,
@@ -72,7 +74,9 @@ export function HomeContent() {
     selectQn,
     selectCodec,
     selectAudioQuality,
-    setAudioOnly,
+    setDownloadVideo,
+    setSaveAudio,
+    setSaveSubtitles,
     setEmbedSubtitles,
     setEmbedDanmaku,
     setSaveDanmaku,
@@ -126,7 +130,7 @@ export function HomeContent() {
     <div className="mx-auto max-w-6xl space-y-6 p-4 sm:p-6">
       <PageHeader
         title="解析下载"
-        description="粘贴 B 站视频链接、BV 号或番剧链接，选择清晰度、编码与音频质量后开始下载。"
+        description="粘贴 B 站视频链接、BV 号或番剧链接，自由组合保存视频、独立音频、字幕与弹幕。"
       />
 
       <ParseInput
@@ -189,7 +193,9 @@ export function HomeContent() {
               selectedCodec={selectedCodec}
               selectedAudioQualityId={audioQualityId}
               selectedAudioQuality={selectedAudioQuality}
-              audioOnly={audioOnly}
+              downloadVideo={downloadVideo}
+              saveAudio={saveAudio}
+              saveSubtitles={saveSubtitles}
               embedSubtitles={embedSubtitles}
               embedDanmaku={embedDanmaku}
               saveDanmaku={saveDanmaku}
@@ -201,7 +207,9 @@ export function HomeContent() {
               onQnChange={selectQn}
               onCodecChange={selectCodec}
               onAudioQualityChange={selectAudioQuality}
-              onAudioOnlyChange={setAudioOnly}
+              onDownloadVideoChange={setDownloadVideo}
+              onSaveAudioChange={setSaveAudio}
+              onSaveSubtitlesChange={setSaveSubtitles}
               onEmbedSubtitlesChange={setEmbedSubtitles}
               onEmbedDanmakuChange={setEmbedDanmaku}
               onSaveDanmakuChange={setSaveDanmaku}
@@ -214,7 +222,9 @@ export function HomeContent() {
               qn={selectedQn}
               codec={selectedCodec}
               audioQuality={selectedAudioQuality}
-              audioOnly={audioOnly}
+              downloadVideo={downloadVideo}
+              saveAudio={saveAudio}
+              saveSubtitles={saveSubtitles}
               embedSubtitles={embedSubtitles}
               embedDanmaku={embedDanmaku}
               saveDanmaku={saveDanmaku}

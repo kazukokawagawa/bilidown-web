@@ -124,6 +124,8 @@ export const api = {
       request<{ imported: number }>("/api/tasks/import", { method: "POST", body: JSON.stringify(payload) }),
     exportUrl: "/api/tasks/export",
     fileUrl: (id: string) => "/api/tasks/" + encodeURIComponent(id) + "/file",
+    savedFileUrl: (id: string, index: number) =>
+      "/api/tasks/" + encodeURIComponent(id) + "/file" + qs({ file: index }),
     partFileUrl: (id: string, part: "video" | "audio") =>
       "/api/tasks/" + encodeURIComponent(id) + "/file" + qs({ part }),
     reveal: (id: string) =>

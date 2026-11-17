@@ -6,6 +6,7 @@ import {
   ExternalLink,
   FileAudio,
   FileDown,
+  FileText,
   Film,
   FolderOpen,
   Pause,
@@ -34,6 +35,8 @@ import { FadeInImage } from "@/components/shared/motion";
 import { StatusBadge } from "@/components/shared/status-badge";
 import { api, getErrorMessage } from "@/lib/api-client";
 import { getDesktopBridge } from "@/lib/desktop";
+import { getTaskDownloadFiles, isSplitVideoTask } from "@/lib/download";
+import { getDownloadSelection } from "@/lib/download-selection";
 import { CODEC_NAMES } from "@/lib/constants";
 import { formatBytes, formatEta, formatSpeed } from "@/lib/format";
 import type { DownloadTask, TaskAction } from "@/lib/types";
@@ -82,8 +85,10 @@ function statusDetail(task: DownloadTask): string {
       return formatSpeed(task.speed) + " · 剩余 " + formatEta(eta);
     }
     case "merging": {
-      const subtitles = task.embedSubtitles && !task.audioOnly;
-      const danmaku = task.embedDanmaku && !task.audioOnly;
+      const { downloadVideo } = getDownloadSelection(task);
+      if (!downloadVideo) return "正在保存资源文件…";
+      const subtitles = task.embedSubtitles;
+      const danmaku = task.embedDanmaku;
       if (subtitles && danmaku) return "正在合并音视频、字幕与弹幕…";
       if (subtitles) return "正在合并音视频与字幕…";
       if (danmaku) return "正在合并音视频与弹幕…";
@@ -111,6 +116,7 @@ interface TaskBadge {
 
 function taskBadges(task: DownloadTask): TaskBadge[] {
   const badges: TaskBadge[] = [];
+  const selection = getDownloadSelection(task);
   // 分P名与视频标题一致时只显示「P3」，避免同一串名字在卡片里出现两次
   const partLabel =
     task.partTitle && task.partTitle !== task.title
@@ -131,7 +137,7 @@ function taskBadges(task: DownloadTask): TaskBadge[] {
   }
   // 非音频任务：视频音轨为杜比全景声 / Hi-Res 无损时单独提示；普通 AAC 音轨不额外占位。
   if (
-    !task.audioOnly &&
+    selection.downloadVideo &&
     task.audioQualityId >= 30250 &&
     task.audioQualityName &&
     task.audioQualityName !== "自动"
@@ -143,28 +149,39 @@ function taskBadges(task: DownloadTask): TaskBadge[] {
       className: "max-w-40 truncate",
     });
   }
-  if (task.embedSubtitles && !task.audioOnly) {
+  if (task.embedSubtitles && selection.downloadVideo) {
     badges.push({
       key: "subtitle",
       label:
-        task.status === "completed" && task.subtitleCount > 0
-          ? "内嵌字幕 ×" + task.subtitleCount
-          : "内嵌字幕",
+        task.status !== "completed"
+          ? "内嵌字幕"
+          : task.format === "mkv" && task.subtitleCount > 0
+            ? "内嵌字幕 ×" + task.subtitleCount
+            : "字幕未内嵌",
       variant: "secondary",
     });
   }
-  if (task.embedDanmaku && !task.audioOnly) {
+  if (task.embedDanmaku && selection.downloadVideo) {
     badges.push({
       key: "danmaku",
       label:
-        task.status === "completed" && task.danmakuCount > 0
-          ? "内嵌弹幕 ×" + task.danmakuCount
-          : "内嵌弹幕",
+        task.status !== "completed"
+          ? "内嵌弹幕"
+          : task.format === "mkv" && task.danmakuCount > 0
+            // danmakuCount 记录获取数量，不能据此保证 ASS 轨道已成功内嵌。
+            ? "弹幕已获取 ×" + task.danmakuCount
+            : "弹幕未内嵌",
       variant: "secondary",
     });
   }
-  if (task.saveDanmaku) {
-    badges.push({ key: "danmaku-file", label: "弹幕文件", variant: "secondary" });
+  if (selection.saveAudio) {
+    badges.push({ key: "audio-file", label: "独立音频", variant: "secondary" });
+  }
+  if (selection.saveSubtitles) {
+    badges.push({ key: "subtitle-file", label: "字幕 SRT", variant: "secondary" });
+  }
+  if (selection.saveDanmaku) {
+    badges.push({ key: "danmaku-file", label: "弹幕 XML / ASS", variant: "secondary" });
   }
   return badges;
 }
@@ -181,22 +198,19 @@ export function TaskRow({ task, busy, browserFfmpegAvailable, browserFfmpegBytes
     task.status === "paused";
   const canRetry = task.status === "error" || task.status === "cancelled";
   const canOpenFile = task.status === "completed";
+  const selection = getDownloadSelection(task);
+  const downloadFiles = canOpenFile ? getTaskDownloadFiles(task) : [];
   const totalSize = task.totalBytes > 0 ? task.totalBytes : task.fileSize ?? 0;
   // 服务端未合并（format=m4s）时才能单独取回音视频分片 / 在浏览器内合并
-  const isSplitTask = task.format === "m4s" && !task.audioOnly;
-  const hasAudioPart =
-    isSplitTask && (Boolean(task.audioFilePath) || Boolean(task.fileName && !task.fileName.startsWith("无声-")));
-  // 清晰度、编码等信息合并到标题下方一行，标签只保留真正需要一眼看到的条目；
-  // 仅音频任务在「仅音频」后补充实际音质（自动/与清晰度重复时不重复展示）。
-  const audioOnlyMeta =
-    task.audioQualityName && task.audioQualityName !== "自动" && task.audioQualityName !== task.qualityName
-      ? "仅音频 · " + task.audioQualityName
-      : "仅音频";
+  const isSplitTask = isSplitVideoTask(task);
+  const qualityMeta = selection.downloadVideo
+    ? task.qualityName
+    : selection.saveAudio && task.audioQualityName !== "自动" ? task.audioQualityName : null;
   const metaParts = [
     task.upName,
     task.bvid,
-    task.qualityName,
-    task.audioOnly ? audioOnlyMeta : CODEC_NAMES[task.codec],
+    qualityMeta,
+    selection.downloadVideo ? CODEC_NAMES[task.codec] : null,
   ].filter((part): part is string => Boolean(part));
   const badges = taskBadges(task);
   const sourceUrl = task.sourceUrl || "https://www.bilibili.com/video/" + task.bvid;
@@ -313,12 +327,34 @@ export function TaskRow({ task, busy, browserFfmpegAvailable, browserFfmpegBytes
             {task.error}
           </p>
         ) : null}
-        {task.status === "completed" && task.fileName ? (
-          <p className="truncate text-xs text-muted-foreground" title={task.fileName}>
-            文件名：{task.fileName}
-          </p>
+        {downloadFiles.length > 0 ? (
+          <ul className="divide-y rounded-md border px-3" aria-label="已保存文件">
+            {downloadFiles.map((file) => (
+              <li key={file.key} className="flex min-w-0 items-center gap-2 py-2">
+                {file.kind === "video" ? (
+                  <Film className="h-4 w-4 shrink-0 text-muted-foreground" />
+                ) : file.kind === "audio" ? (
+                  <FileAudio className="h-4 w-4 shrink-0 text-muted-foreground" />
+                ) : (
+                  <FileText className="h-4 w-4 shrink-0 text-muted-foreground" />
+                )}
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-xs" title={file.fileName}>{file.fileName}</p>
+                  <p className="text-[11px] text-muted-foreground">
+                    {file.label}{file.fileSize !== null ? " · " + formatBytes(file.fileSize) : ""}
+                  </p>
+                </div>
+                <Button asChild size="sm" variant="outline" className="shrink-0">
+                  <a href={file.url} aria-label={"下载" + file.label + "：" + file.fileName}>
+                    <FileDown className="h-4 w-4" />
+                    下载
+                  </a>
+                </Button>
+              </li>
+            ))}
+          </ul>
         ) : null}
-        {task.status === "completed" && task.danmakuPath ? (
+        {task.status === "completed" && task.danmakuPath && !(task.savedFiles ?? []).some((file) => file.kind === "danmaku") ? (
           <p className="truncate text-xs text-muted-foreground" title={task.danmakuPath}>
             弹幕：{task.danmakuPath}
           </p>
@@ -393,20 +429,6 @@ export function TaskRow({ task, busy, browserFfmpegAvailable, browserFfmpegBytes
                   <ExternalLink className="h-4 w-4" />
                 </a>
               </Button>
-              <Button asChild size="sm" variant="outline" title={isSplitTask ? "下载视频分片" : "下载文件"}>
-                <a href={api.tasks.fileUrl(task.id)}>
-                  <FileDown className="h-4 w-4" />
-                  <span className="hidden sm:inline">{isSplitTask ? "下载视频" : "下载文件"}</span>
-                </a>
-              </Button>
-              {hasAudioPart ? (
-                <Button asChild size="sm" variant="outline" title="下载音频分片">
-                  <a href={api.tasks.partFileUrl(task.id, "audio")}>
-                    <FileAudio className="h-4 w-4" />
-                    <span className="hidden sm:inline">下载音频</span>
-                  </a>
-                </Button>
-              ) : null}
             </>
           ) : null}
           {canOpenFile && task.filePath ? (

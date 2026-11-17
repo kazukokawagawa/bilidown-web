@@ -1,4 +1,5 @@
-import type { Codec, DownloadTask, TaskStatus } from "@/lib/types";
+import type { Codec, DownloadTask, SavedTaskFile, TaskStatus } from "@/lib/types";
+import { getDownloadSelection, hasDownloadSelection } from "@/lib/download-selection";
 
 import { readJsonFile, TASKS_FILE, writeJsonAtomic } from "./paths";
 
@@ -19,7 +20,7 @@ const VALID_STATUSES: ReadonlyArray<TaskStatus> = [
   "cancelled",
 ];
 const VALID_CODECS: ReadonlyArray<Codec> = ["avc", "hevc", "av1"];
-const VALID_FORMATS: ReadonlyArray<DownloadTask["format"]> = ["mp4", "m4a", "m4s", "mkv", "flac"];
+const VALID_FORMATS: ReadonlyArray<DownloadTask["format"]> = ["mp4", "m4a", "m4s", "mkv", "flac", "srt", "xml", "ass"];
 
 interface StoreState {
   timer: ReturnType<typeof setTimeout> | null;
@@ -60,6 +61,20 @@ function audioQualityId(value: unknown): number {
   return Number.isInteger(id) && id >= 0 ? id : 0;
 }
 
+function normalizeSavedFiles(raw: unknown): SavedTaskFile[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((file): SavedTaskFile[] => {
+    if (!isRecord(file) || !["audio", "subtitle", "danmaku"].includes(String(file.kind))) return [];
+    if (!nullableStr(file.filePath) || !nullableStr(file.fileName)) return [];
+    return [{
+      kind: file.kind as SavedTaskFile["kind"],
+      filePath: file.filePath as string,
+      fileName: file.fileName as string,
+      fileSize: Math.max(0, num(file.fileSize, 0)),
+    }];
+  });
+}
+
 /** 把磁盘上的任意条目规整成 DownloadTask；缺少关键字段的条目返回 null。 */
 export function normalizeTask(raw: unknown): DownloadTask | null {
   if (!isRecord(raw)) return null;
@@ -74,6 +89,14 @@ export function normalizeTask(raw: unknown): DownloadTask | null {
     ? (raw.format as DownloadTask["format"])
     : "mp4";
   const createdAt = num(raw.createdAt, Date.now());
+  const selection = getDownloadSelection({
+    audioOnly: raw.audioOnly === true,
+    downloadVideo: typeof raw.downloadVideo === "boolean" ? raw.downloadVideo : undefined,
+    saveAudio: typeof raw.saveAudio === "boolean" ? raw.saveAudio : undefined,
+    saveSubtitles: raw.saveSubtitles === true,
+    saveDanmaku: raw.saveDanmaku === true,
+  });
+  if (!hasDownloadSelection(selection)) return null;
 
   return {
     id,
@@ -107,16 +130,17 @@ export function normalizeTask(raw: unknown): DownloadTask | null {
     startedAt: nullableNum(raw.startedAt),
     finishedAt: nullableNum(raw.finishedAt),
     sourceUrl: str(raw.sourceUrl, `https://www.bilibili.com/video/${bvid}`),
-    audioOnly: raw.audioOnly === true,
-    embedSubtitles: raw.embedSubtitles === true,
+    ...selection,
+    audioOnly: !selection.downloadVideo && selection.saveAudio,
+    savedFiles: normalizeSavedFiles(raw.savedFiles),
+    embedSubtitles: selection.downloadVideo && raw.embedSubtitles === true,
     subtitleCount: Math.max(0, Math.trunc(num(raw.subtitleCount, 0))),
     listTitle: nullableStr(raw.listTitle),
     listIndex: (() => {
       const index = num(raw.listIndex, 0);
       return index > 0 ? Math.trunc(index) : null;
     })(),
-    embedDanmaku: raw.embedDanmaku === true,
-    saveDanmaku: raw.saveDanmaku === true,
+    embedDanmaku: selection.downloadVideo && raw.embedDanmaku === true,
     danmakuCount: Math.max(0, Math.trunc(num(raw.danmakuCount, 0))),
     danmakuPath: nullableStr(raw.danmakuPath),
   };

@@ -12,6 +12,7 @@ import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/lib/api-client";
 import { QUALITY_LABELS } from "@/lib/constants";
+import { downloadSelectionLabel, getDownloadSelection } from "@/lib/download-selection";
 import { formatBytes } from "@/lib/format";
 import type { DownloadTask } from "@/lib/types";
 
@@ -71,7 +72,10 @@ export function RecentTasks() {
         ) : (
           <div className="divide-y">
             {(tasks ?? []).map((task, index) => {
-              const quality = task.qualityName || (QUALITY_LABELS[task.qn] ?? "未知清晰度");
+              const selection = getDownloadSelection(task);
+              const quality = selection.downloadVideo
+                ? task.qualityName || (QUALITY_LABELS[task.qn] ?? "未知清晰度")
+                : downloadSelectionLabel(selection);
               const total = task.totalBytes || task.fileSize || 0;
               const percent = Math.min(100, Math.max(0, Math.round(task.progress)));
               return (

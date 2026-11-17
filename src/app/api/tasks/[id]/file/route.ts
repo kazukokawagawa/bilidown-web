@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
 
+import { getDownloadSelection } from "@/lib/download-selection";
 import type { DownloadTask } from "@/lib/types";
 import { getTaskManager } from "@/server/download/manager";
 import { apiError, contentDisposition, errorToResponse, HttpError } from "@/server/http";
@@ -13,6 +14,7 @@ export const dynamic = "force-dynamic";
 /**
  * GET /api/tasks/[id]/file — 下载已完成文件（支持 Range）。
  * 通过 ?part=video|audio 可取服务端未合并时（format=m4s）单独保存的音视频分片；
+ * 通过 ?file=<索引> 可下载该任务 savedFiles 中记录的独立资源，不接受文件路径。
  * 不传 part 时保持旧行为（下载任务主文件：合并结果或视频分片）。
  */
 
@@ -30,6 +32,9 @@ function contentTypeFor(fileName: string): string {
   if (ext === ".flac") return "audio/flac";
   if (ext === ".m4s") return "application/octet-stream";
   if (ext === ".mkv") return "video/x-matroska";
+  if (ext === ".srt") return "application/x-subrip; charset=utf-8";
+  if (ext === ".xml") return "application/xml; charset=utf-8";
+  if (ext === ".ass") return "text/x-ssa; charset=utf-8";
   return "application/octet-stream";
 }
 
@@ -69,6 +74,9 @@ function deriveAudioPath(videoFilePath: string): string | null {
 }
 
 function resolvePart(task: DownloadTask, part: PartKind): { filePath: string; fileName: string } {
+  if (!getDownloadSelection(task).downloadVideo || task.format !== "m4s") {
+    throw new HttpError("该任务没有可单独下载的音视频分片", 404, "TASK_PART_NOT_AVAILABLE");
+  }
   if (part === "video") {
     const filePath = task.videoFilePath ?? (task.format === "m4s" ? task.filePath : null);
     if (!filePath) throw new HttpError("该任务没有可单独下载的视频分片", 404, "TASK_PART_NOT_AVAILABLE");
@@ -80,7 +88,15 @@ function resolvePart(task: DownloadTask, part: PartKind): { filePath: string; fi
   return { filePath, fileName: path.basename(filePath) };
 }
 
-function resolveFile(task: DownloadTask, part: PartKind | null): { filePath: string; fileName: string } {
+function resolveFile(task: DownloadTask, part: PartKind | null, file: string | null): { filePath: string; fileName: string } {
+  if (file !== null) {
+    if (part !== null || !/^(0|[1-9]\d*)$/.test(file) || !Number.isSafeInteger(Number(file))) {
+      throw new HttpError("file 必须是有效文件索引，且不能与 part 同时使用", 400, "INVALID_FILE");
+    }
+    const savedFile = task.savedFiles?.[Number(file)];
+    if (!savedFile) throw new HttpError("该任务没有此文件", 404, "TASK_FILE_NOT_FOUND");
+    return { filePath: savedFile.filePath, fileName: savedFile.fileName };
+  }
   if (part) return resolvePart(task, part);
   if (!task.filePath || !task.fileName) throw new HttpError("任务尚未生成文件", 404, "TASK_FILE_NOT_READY");
   return { filePath: task.filePath, fileName: task.fileName };
@@ -92,11 +108,12 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     const task = await getTaskManager().get(id);
     if (!task) throw new HttpError("任务不存在或已被删除", 404, "TASK_NOT_FOUND");
 
-    const partParam = new URL(request.url).searchParams.get("part");
+    const params = new URL(request.url).searchParams;
+    const partParam = params.get("part");
     if (partParam !== null && partParam !== "video" && partParam !== "audio") {
       throw new HttpError("part 必须是 video / audio 之一", 400, "INVALID_PART");
     }
-    const resolved = resolveFile(task, partParam as PartKind | null);
+    const resolved = resolveFile(task, partParam as PartKind | null, params.get("file"));
 
     let fileSize: number;
     try {
@@ -112,6 +129,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       "Content-Disposition": contentDisposition(resolved.fileName),
       "Accept-Ranges": "bytes",
       "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
     };
 
     const rangeHeader = request.headers.get("range");

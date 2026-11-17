@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { AUDIO_QUALITY_LABELS, QUALITY_LABELS } from "@/lib/constants";
+import { getDownloadSelection, hasDownloadSelection } from "@/lib/download-selection";
 import type { CreateTaskInput, DownloadTask, TaskAction, TaskStatus } from "@/lib/types";
 
 import { publishTaskEvent } from "../events";
@@ -57,8 +58,10 @@ function errorMessage(error: unknown): string {
   return "未知错误";
 }
 
-function taskKey(task: Pick<DownloadTask, "bvid" | "cid" | "page">): string {
-  return task.bvid + ":" + task.cid + ":" + task.page;
+function taskKey(task: DownloadTask): string {
+  const selection = getDownloadSelection(task);
+  return [task.bvid, task.cid, task.page, selection.downloadVideo, selection.saveAudio,
+    selection.saveSubtitles, selection.saveDanmaku, task.embedSubtitles, task.embedDanmaku].join(":");
 }
 
 /** 规整创建任务时的音频质量 id：合法正整数保留，其余（0/缺省/非法）按自动处理。 */
@@ -142,6 +145,11 @@ export class TaskManager {
   async create(input: CreateTaskInput): Promise<DownloadTask> {
     await this.ensureInitialized();
     const now = Date.now();
+    const selection = getDownloadSelection(input);
+    if (!hasDownloadSelection(selection)) {
+      throw new TaskManagerError("请至少选择一种保存内容", 400, "EMPTY_DOWNLOAD_SELECTION");
+    }
+    const audioOnly = !selection.downloadVideo && selection.saveAudio;
     const audioQualityId = normalizeAudioQualityId(input.audioQualityId);
     const task: DownloadTask = {
       id: randomUUID(),
@@ -159,7 +167,7 @@ export class TaskManager {
       audioQualityId,
       audioQualityName: audioQualityLabel(audioQualityId),
       // 仅音频：30251（Hi-Res 无损）最终为 FLAC 容器，其余为 M4A；worker 解析后会写回真实值
-      format: input.audioOnly ? (audioQualityId === 30251 ? "flac" : "m4a") : "mp4",
+      format: selection.downloadVideo ? "mp4" : audioOnly ? (audioQualityId === 30251 ? "flac" : "m4a") : selection.saveSubtitles ? "srt" : "xml",
       status: "queued",
       progress: 0,
       downloadedBytes: 0,
@@ -176,16 +184,17 @@ export class TaskManager {
       startedAt: null,
       finishedAt: null,
       sourceUrl: input.sourceUrl,
-      audioOnly: input.audioOnly,
-      embedSubtitles: Boolean(input.embedSubtitles) && !input.audioOnly,
+      ...selection,
+      audioOnly,
+      savedFiles: [],
+      embedSubtitles: Boolean(input.embedSubtitles) && selection.downloadVideo,
       subtitleCount: 0,
       listTitle: input.listTitle && input.listTitle.trim() ? input.listTitle.trim() : null,
       listIndex:
         typeof input.listIndex === "number" && Number.isFinite(input.listIndex) && input.listIndex > 0
           ? Math.trunc(input.listIndex)
           : null,
-      embedDanmaku: Boolean(input.embedDanmaku) && !input.audioOnly,
-      saveDanmaku: Boolean(input.saveDanmaku),
+      embedDanmaku: Boolean(input.embedDanmaku) && selection.downloadVideo,
       danmakuCount: 0,
       danmakuPath: null,
     };
@@ -251,6 +260,10 @@ export class TaskManager {
       task.fileSize = null;
       task.videoFilePath = null;
       task.audioFilePath = null;
+      task.savedFiles = [];
+      task.subtitleCount = 0;
+      task.danmakuCount = 0;
+      task.danmakuPath = null;
       // 等待清理完成，避免与随后启动的 worker 竞争临时目录
       await this.removeTemp(task);
     }
@@ -327,7 +340,7 @@ export class TaskManager {
     return targets.length;
   }
 
-  /** 导入任务：重新生成 id、状态重置 paused、按 bvid+cid+page 去重。 */
+  /** 导入任务：重新生成 id、状态重置 paused、按视频条目与保存选项去重。 */
   async importTasks(tasks: DownloadTask[]): Promise<number> {
     await this.ensureInitialized();
     const keys = new Set([...this.tasks.values()].map((task) => taskKey(task)));
@@ -349,6 +362,10 @@ export class TaskManager {
         fileSize: null,
         videoFilePath: null,
         audioFilePath: null,
+        savedFiles: [],
+        subtitleCount: 0,
+        danmakuCount: 0,
+        danmakuPath: null,
         error: null,
         startedAt: null,
         finishedAt: null,
@@ -440,7 +457,12 @@ export class TaskManager {
     }
     this.running.delete(task.id);
     const current = this.tasks.get(task.id);
-    if (!current) return;
+    if (!current) {
+      // 删除任务时第一次清理可能遇到仍打开的下载句柄，执行器退出后再清理一次。
+      await this.removeTemp(task);
+      this.kickPump();
+      return;
+    }
     const now = Date.now();
     try {
       if (entry.cancelRequested) {
@@ -464,6 +486,7 @@ export class TaskManager {
         current.fileSize = result.fileSize ?? null;
         current.videoFilePath = result.videoFilePath ?? null;
         current.audioFilePath = result.audioFilePath ?? null;
+        current.savedFiles = result.savedFiles ?? [];
         current.format = result.format ?? current.format;
         if (result.qn) current.qn = result.qn;
         if (result.qualityName) current.qualityName = result.qualityName;

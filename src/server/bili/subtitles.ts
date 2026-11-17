@@ -5,7 +5,7 @@ import { buildWbiQuery, getMixinKey, getWbiKeys } from "./wbi";
 
 /**
  * B站 CC 字幕：列表（/x/player/wbi/v2）、下载字幕 JSON、转 SRT。
- * 字幕属于可选增强，任何失败都由调用方降级为「不内嵌」，因此这里只抛「下载单条字幕」的错误。
+ * 字幕列表默认按可选增强处理；独立资源下载可要求抛出错误，由调用方准确展示失败原因。
  */
 
 const SUBTITLE_API = "https://api.bilibili.com/x/player/wbi/v2";
@@ -26,6 +26,8 @@ export interface GetVideoSubtitlesOptions {
   cookie?: BiliCookie;
   /** 任务取消/暂停信号；传入后取消会立即中断请求 */
   signal?: AbortSignal;
+  /** 独立字幕下载需要区分「没有字幕」和接口失败。 */
+  throwOnError?: boolean;
 }
 
 interface RawSubtitleEntry {
@@ -125,7 +127,7 @@ function parseSubtitleTracks(rawList: RawSubtitleEntry[]): SubtitleTrack[] {
 
 /**
  * 拉取视频字幕轨道列表。
- * 任何失败都返回空数组并 console.warn（不影响下载主流程）；但任务被取消时抛错，避免吞掉 pause/cancel。
+ * 默认失败返回空数组并 console.warn；请求 throwOnError 或任务取消时抛出错误。
  */
 export async function getVideoSubtitles(options: GetVideoSubtitlesOptions): Promise<SubtitleTrack[]> {
   try {
@@ -153,7 +155,7 @@ export async function getVideoSubtitles(options: GetVideoSubtitlesOptions): Prom
       scope.cleanup();
     }
   } catch (error) {
-    if (options.signal?.aborted) throw error;
+    if (options.signal?.aborted || options.throwOnError) throw error;
     console.warn("[subtitles] 获取视频字幕列表失败:", errorMessage(error));
     return [];
   }
