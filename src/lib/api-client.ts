@@ -111,8 +111,15 @@ export const api = {
   },
   douyin: {
     video: (input: string) => request<VideoResponse>("/api/douyin/video" + qs({ input })),
-    streams: (params: { awemeId: string }) =>
-      request<StreamsResponse>("/api/douyin/streams" + qs({ awemeId: params.awemeId })),
+    streams: (params: { awemeId: string; qn?: number; codec?: Codec; audioOnly?: boolean }) =>
+      request<StreamsResponse>(
+        "/api/douyin/streams" + qs({
+          awemeId: params.awemeId,
+          qn: params.qn,
+          codec: params.codec,
+          audioOnly: params.audioOnly ? 1 : undefined,
+        }),
+      ),
   },
   tasks: {
     list: () => request<TasksResponse>("/api/tasks"),

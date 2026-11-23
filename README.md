@@ -88,10 +88,10 @@ npm run electron:build
 
 - 输入框可直接粘贴抖音完整分享文案、`https://v.douyin.com/...` 短链、`https://www.douyin.com/video/<id>` 或纯数字作品 ID。
 - 解析不走需要 `a_bogus` 签名的 Web API，而是复用 H5 分享页链路：短链 302 → `aweme_id` → `www.iesdouyin.com/share/video/<id>/` → 内联 `_ROUTER_DATA`，首次请求会用 ttwid 注册接口取匿名 Cookie 并缓存（详见 `src/server/douyin/client.ts`）。
-- 播放地址取 `video.play_addr.uri` 拼 `https://www.douyin.com/aweme/v1/play/?video_id=...`（`play` 为无水印，页面里的 `playwm` 不是），作品本身是单文件 MP4（已含音轨）。
-- 服务端把抖音作品映射成与 B 站相同的 `VideoInfo` / `StreamsResponse` 契约（`source="douyin"` + `features` 声明可用能力），前端不再有「抖音专属卡片」：同一套视频卡、详情卡、下载选项与下载页直接渲染，只是按 `features` 隐藏来源不支持的字幕/弹幕/独立音频选项。
-- 下载任务只保存作品 ID，worker 执行时重新解析获取新鲜直链（抖音 CDN 地址带时效签名），直接落盘 `.mp4`，不经过 ffmpeg 合并。
-- 当前不支持：抖音图集批量下载、独立音频、字幕与弹幕（作品页不提供对应数据）。
+- 播放地址取 `video.play_addr.uri` 并按清晰度设置 `ratio`（`play` 为无水印，页面里的 `playwm` 不是）；4K 原画使用 `ratio=default`，不能把 `2160p` 当成 4K。分享页提供 `bit_rate` 时保留全部档位；未提供时探测 2160/1440/1080/720/540/480/360 候选，并通过 CDN 文件大小/ETag 识别 ratio 别名，不把同一文件重复标成不同分辨率。视频为已含音轨的单文件 MP4。
+- 服务端把抖音作品映射成与 B 站相同的 `VideoInfo` / `StreamsResponse` 契约（`source="douyin"` + `features` 声明可用能力），前端不再有「抖音专属卡片」：同一套视频卡、详情卡、下载选项与下载页直接渲染，只是按 `features` 隐藏来源不支持的字幕/弹幕/音频质量选项。
+- 下载任务保存所选清晰度/编码与作品 ID，worker 执行时重新解析该档的新鲜直链（抖音 CDN 地址带时效签名），直接落盘 `.mp4`，不经过 ffmpeg 合并。
+- 可单独保存纯音频为 M4A：作品没有独立音频直链时，会下载所选 MP4 到临时目录并用服务端 FFmpeg 提取原音轨；该模式需要 FFmpeg，且流量与耗时取决于所选视频大小。当前不支持抖音图集批量下载、字幕与弹幕（作品页不提供对应数据）。
 
 ### 下载流程（与原版对应）
 
@@ -211,7 +211,7 @@ bilidown-web/
 ## API 一览
 
 - B站：`/api/bili/video`、`/api/bili/streams`、`/api/bili/search`、`/api/bili/suggest`、`/api/bili/nav`、`/api/bili/login/qrcode`、`/api/bili/login/poll`、`/api/bili/logout`、`/api/bili/resolve`
-- 抖音：`/api/douyin/video`（GET `input`，返回与 B 站同构的 VideoResponse）、`/api/douyin/streams`（GET `awemeId`，单文件 MP4 流）
+- 抖音：`/api/douyin/video`（GET `input`，返回与 B 站同构的 VideoResponse）、`/api/douyin/streams`（GET `awemeId`，可附 `qn` / `codec` 选择清晰度和编码）
 - 任务：`/api/tasks`（GET/POST/DELETE）、`/api/tasks/[id]/action`、`/api/tasks/[id]/file`（`?part=video|audio` 单独下载未合并的音视频分片，支持 Range）、`/api/tasks/[id]/reveal`、`/api/tasks/events`（SSE）、`/api/tasks/export`、`/api/tasks/import`
 - 设置/系统：`/api/settings`（GET/PUT）、`/api/system/info`、`/api/update/check`
 - 工具：`/api/tools/audio-to-mp3`、`/api/tools/mux`（multipart 上传，服务端 ffmpeg 处理）
@@ -269,7 +269,7 @@ bilidown-web/
 - 杜比全景声 / Hi-Res 无损音频需要大会员：接口未返回对应音轨时下拉中不会出现，显式请求不可用音轨会自动回退到自动选择。
 - 仅音频选择 Hi-Res 无损时默认输出 `.flac`（需要服务端 ffmpeg 转封装）；ffmpeg 不可用或转封装失败会保存原始 `.m4s` 分片并给出提示，不会生成伪 `.flac` 文件。
 - 抖音解析依赖其 H5 分享页与匿名 ttwid Cookie：接口/风控变化时可能临时失效；作品被删除、私密或触发验证码时无法解析（返回明确错误而不是空数据）。抖音直链带时效签名，下载任务执行时会重新解析，因此暂停很久后恢复仍能取到新地址。
-- 抖音作品为单文件 MP4：不支持分P、清晰度切换、独立音频、字幕、弹幕与图集批量下载；任务页面里的音量/音轨等 B 站专属徽标不会出现。
+- 抖音作品为单文件 MP4：支持作品实际返回的多清晰度；抖音未公开某个分辨率时不虚构该档位。纯音频提取需可用的服务端 FFmpeg，并先下载原视频到临时目录。仍不支持分P、字幕、弹幕与图集批量下载；任务页面里的音量/音轨等 B 站专属徽标不会出现。
 - 视频任务选择杜比全景声 / Hi-Res 无损音轨时输出容器自动改为 `.mkv`（MP4 对这类音轨兼容性差），与内嵌字幕/弹幕触发的 MKV 行为一致。
 
 ## 验证记录（合集批量 / 列表文件夹 / 弹幕功能）

@@ -95,6 +95,28 @@ for (const key of selectionKeys) {
 }
 assert.equal((await post({ audioOnly: true })).data.task.saveAudio, true);
 assert.equal((await post({ audioOnly: true })).data.task.downloadVideo, false);
+const douyin = await post({
+  source: "douyin",
+  bvid: "7587867698244144419",
+  qn: 20,
+  codec: "hevc",
+  qualityName: "4K 超清 HEVC",
+});
+assert.equal(douyin.status, 201);
+assert.equal(douyin.data.task.qn, 20);
+assert.equal(douyin.data.task.codec, "hevc");
+assert.equal(douyin.data.task.qualityName, "4K 超清 HEVC");
+const douyinAudio = await post({
+  source: "douyin",
+  bvid: "7587867698244144419",
+  downloadVideo: false,
+  saveAudio: true,
+  audioOnly: true,
+});
+assert.equal(douyinAudio.status, 201);
+assert.equal(douyinAudio.data.task.downloadVideo, false);
+assert.equal(douyinAudio.data.task.saveAudio, true);
+assert.equal(douyinAudio.data.task.audioOnly, true);
 settings.saveDanmaku = true;
 assert.equal((await post({})).data.task.saveDanmaku, true);
 assert.equal((await post({ saveDanmaku: false })).data.task.saveDanmaku, false);
@@ -117,4 +139,4 @@ for (const task of await imports.list()) {
   assert.notEqual(task.id, identity.id);
 }
 
-console.log("Download contracts passed: 16 selections, request validation, legacy defaults, persistence and import isolation.");
+console.log("Download contracts passed: 16 selections, Douyin quality persistence, request validation, legacy defaults and import isolation.");

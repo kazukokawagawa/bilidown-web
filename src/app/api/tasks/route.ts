@@ -47,12 +47,14 @@ export async function POST(request: Request) {
     } else if (!BVID_PATTERN.test(bvid)) {
       throw new HttpError("bvid 格式不正确", 400, "INVALID_BVID");
     }
-    // 抖音作品为单文件 MP4（含音轨），无分P/清晰度/独立音频/字幕弹幕概念，统一取默认值。
+    // 抖音为单文件 MP4；纯音频任务由 worker 从嵌入音轨提取。
     const cid = isDouyin ? 0 : requireInteger(body, "cid", "缺少 cid", 1);
     const aid = isDouyin ? 0 : optionalInteger(body, "aid", 0, 0);
     const page = isDouyin ? 1 : optionalInteger(body, "page", 1, 1);
-    const qn = isDouyin ? 0 : optionalInteger(body, "qn", settings.defaultQn, 1);
-    const codec = isDouyin ? "avc" : optionalEnum(body, "codec", CODECS, settings.preferCodec);
+    const qn = isDouyin
+      ? optionalInteger(body, "qn", 0, 0, 100000)
+      : optionalInteger(body, "qn", settings.defaultQn, 1);
+    const codec = optionalEnum(body, "codec", CODECS, settings.preferCodec);
     // 音频质量 id：0/缺省 = 自动（服务端下载时按权限选择最佳音轨）
     const audioQualityId = isDouyin ? 0 : optionalInteger(body, "audioQualityId", 0, 0, 100000);
     const title = requireString(body, "title", "缺少 title", 500);
@@ -60,9 +62,9 @@ export async function POST(request: Request) {
     const cover = optionalString(body, "cover", "", 2000) ?? "";
     const upName = optionalString(body, "upName", "", 200) ?? "";
     const qualityName = optionalString(body, "qualityName", undefined, 100);
-    const audioOnly = isDouyin ? false : optionalBoolean(body, "audioOnly", false);
+    const audioOnly = optionalBoolean(body, "audioOnly", false);
     const downloadVideo = optionalBoolean(body, "downloadVideo", !audioOnly);
-    const saveAudio = isDouyin ? false : optionalBoolean(body, "saveAudio", audioOnly);
+    const saveAudio = optionalBoolean(body, "saveAudio", audioOnly);
     const saveSubtitles = isDouyin ? false : optionalBoolean(body, "saveSubtitles", false);
     const embedSubtitles = isDouyin ? false : optionalBoolean(body, "embedSubtitles", settings.embedSubtitles);
     const embedDanmaku = isDouyin ? false : optionalBoolean(body, "embedDanmaku", settings.embedDanmaku);

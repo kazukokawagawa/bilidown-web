@@ -97,6 +97,8 @@ export function QualitySelector({
   const showSkeleton = loading && qualities.length === 0;
   const selectDisabled = disabled || loading;
   const audioQualityDisabled = selectDisabled || audioQualities.length === 0;
+  const showAudioQuality = features.audio && features.audioQuality !== false;
+  const requiresFfmpegForAudio = features.audioRequiresFfmpeg === true;
   const hasSelection = hasDownloadSelection({ downloadVideo, saveAudio, saveSubtitles, saveDanmaku });
 
   return (
@@ -122,13 +124,17 @@ export function QualitySelector({
           {features.audio ? (
           <ResourceToggle
             id="save-audio"
-            label="独立音频"
-            description={ffmpegAvailable
-              ? "单独保存 M4A / FLAC 音频文件，可与视频同时下载。"
-              : "单独保存 M4A 音频；Hi-Res 无损音轨以原始 M4S 分片保存。"}
+            label={requiresFfmpegForAudio ? "纯音频（M4A）" : "独立音频"}
+            description={requiresFfmpegForAudio
+              ? ffmpegAvailable
+                ? "选择体积最小的可用抖音流，提取原音轨为 M4A；先下载视频到临时目录。"
+                : "提取音轨为 M4A 需要配置服务端 FFmpeg。"
+              : ffmpegAvailable
+                ? "单独保存 M4A / FLAC 音频文件，可与视频同时下载。"
+                : "单独保存 M4A 音频；Hi-Res 无损音轨以原始 M4S 分片保存。"}
             checked={saveAudio}
             onChange={onSaveAudioChange}
-            disabled={disabled}
+            disabled={disabled || (requiresFfmpegForAudio && !ffmpegAvailable)}
             index={1}
           />
           ) : null}
@@ -211,7 +217,7 @@ export function QualitySelector({
                 </div>
               </>
             ) : null}
-            {features.audio ? (
+            {showAudioQuality ? (
             <div className="space-y-2">
               <Label htmlFor="audio-quality-select">音频质量</Label>
               <Select
@@ -276,10 +282,11 @@ export function QualitySelector({
         ) : null}
         {!downloadVideo && saveAudio ? (
           <p className="text-xs text-muted-foreground">
-            独立音频以「音频质量」为准。自动模式优先选择账号可用的 Hi-Res 无损 / 杜比全景声。
-            {ffmpegAvailable
-              ? "无损音轨保存为 FLAC，其余保存为 M4A。"
-              : "未检测到 ffmpeg：无损音轨保留为 M4S 分片，转为 FLAC 需要 ffmpeg；其余音轨保存为 M4A。"}
+            {requiresFfmpegForAudio
+              ? "将从所选抖音视频中提取原音轨并保存为 M4A；当前清晰度的视频数据会先下载到临时目录。"
+              : <>独立音频以「音频质量」为准。自动模式优先选择账号可用的 Hi-Res 无损 / 杜比全景声。{ffmpegAvailable
+                ? "无损音轨保存为 FLAC，其余保存为 M4A。"
+                : "未检测到 ffmpeg：无损音轨保留为 M4S 分片，转为 FLAC 需要 ffmpeg；其余音轨保存为 M4A。"}</>}
           </p>
         ) : null}
         {!needsMedia && hasSelection ? (

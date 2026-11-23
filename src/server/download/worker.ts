@@ -9,6 +9,7 @@ import { buildBiliHeaders, getPlayStreams, getVideoInfo } from "../bili/client";
 import { buildDouyinMediaHeaders, getDouyinStreams } from "../douyin/client";
 import {
   detectFfmpeg,
+  extractAudioToM4a,
   mergeDashToMkv,
   mergeDashToMp4,
   remuxToContainer,
@@ -560,11 +561,12 @@ export async function executeTask(context: TaskExecutionContext): Promise<Worker
   const warnings: string[] = [];
 
   let selected: StreamDetail | null = null;
-  const videoTmp = path.join(tmpDir, "video.m4s");
+  const videoTmp = path.join(tmpDir, isDouyin ? "video.mp4" : "video.m4s");
   const audioTmp = path.join(tmpDir, "audio.m4s");
+  const extractedAudioTmp = path.join(tmpDir, "extracted-audio.m4a");
   if (needsMedia) {
     selected = isDouyin
-      ? (await getDouyinStreams(task.bvid)).selected
+      ? (await getDouyinStreams(task.bvid, task.qn, task.codec, task.audioOnly)).selected
       : (await getPlayStreams({
           bvid: task.bvid,
           cid: task.cid,
@@ -577,9 +579,16 @@ export async function executeTask(context: TaskExecutionContext): Promise<Worker
         })).selected;
     throwIfAborted(signal);
     if (task.downloadVideo && !selected.video) throw new Error("该视频没有可用的视频流");
-    if (task.saveAudio && !selected.audio) warnings.push("该视频没有可用的音频流，未保存独立音频");
+    if (task.saveAudio && !selected.audio && !selected.audioEmbedded) {
+      warnings.push("该视频没有可用的音频流，未保存独立音频");
+    }
 
-    const expectsVideo = task.downloadVideo && Boolean(selected.video);
+    const extractDouyinAudio = isDouyin && task.saveAudio && Boolean(selected.audioEmbedded);
+    if (extractDouyinAudio && !ffmpegAvailable && !task.downloadVideo) {
+      throw new Error("抖音纯音频下载需要可用的服务端 FFmpeg 才能从 MP4 提取音轨");
+    }
+    const downloadVideoSource = task.downloadVideo || extractDouyinAudio;
+    const expectsVideo = downloadVideoSource && Boolean(selected.video);
     const expectsAudio = Boolean(selected.audio);
     const expectedTotal = (expectsVideo ? (selected.video?.size ?? 0) : 0) + (selected.audio?.size ?? 0);
     patch({
@@ -610,7 +619,7 @@ export async function executeTask(context: TaskExecutionContext): Promise<Worker
     else signal.addEventListener("abort", forwardAbort, { once: true });
     const downloads: Promise<unknown>[] = [];
     try {
-      if (task.downloadVideo && selected.video) {
+      if (downloadVideoSource && selected.video) {
         downloads.push(downloadMediaFile({
           label: "视频", sources: [selected.video], destination: videoTmp, headers, threads, signal: inner.signal,
           onBytes: (done, total) => {
@@ -639,7 +648,7 @@ export async function executeTask(context: TaskExecutionContext): Promise<Worker
       signal.removeEventListener("abort", forwardAbort);
     }
     throwIfAborted(signal);
-    if (task.downloadVideo && await fileSize(videoTmp) <= 0) throw new Error("视频流下载为空文件");
+    if (downloadVideoSource && await fileSize(videoTmp) <= 0) throw new Error("视频流下载为空文件");
     if (selected.audio && await fileSize(audioTmp) <= 0) throw new Error("音频流下载为空文件");
   }
 
@@ -770,7 +779,34 @@ export async function executeTask(context: TaskExecutionContext): Promise<Worker
       resourceDir = path.dirname(mainFile.filePath);
     }
 
-    if (task.saveAudio && selected?.audio) {
+    if (task.saveAudio && selected?.audioEmbedded && isDouyin) {
+      if (!ffmpegAvailable) {
+        warnings.push("抖音独立音频提取需要可用的服务端 FFmpeg，已保留已下载的视频文件");
+      } else {
+        try {
+          await extractAudioToM4a({
+            ffmpegPath: settings.ffmpegPath,
+            inputPath: videoTmp,
+            outputPath: extractedAudioTmp,
+            signal,
+          });
+          const plan = planFor(".m4a");
+          const file = await saveResourceFile(extractedAudioTmp, plan.dir, plan.fileName, "audio", signal);
+          register(file);
+          savedFiles.push(file);
+          audioFilePath = file.filePath;
+          if (!mainFile) {
+            mainFile = file;
+            format = "m4a";
+            resourceDir = path.dirname(file.filePath);
+            resourceName = file.fileName;
+          }
+        } catch (error) {
+          throwIfAborted(signal);
+          warnings.push("独立音频保存失败：" + errorMessage(error));
+        }
+      }
+    } else if (task.saveAudio && selected?.audio) {
       try {
         const prepared = await prepareAudioOutput({
           source: audioTmp, tmpDir, kind: audioKind, ffmpegAvailable, ffmpegPath: settings.ffmpegPath, signal,

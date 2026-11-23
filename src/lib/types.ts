@@ -33,6 +33,10 @@ export interface VideoOwner {
 export interface VideoFeatures {
   video: boolean;
   audio: boolean;
+  /** The source offers selectable separate audio tracks; defaults to true. */
+  audioQuality?: boolean;
+  /** Saving an embedded audio track separately requires server-side ffmpeg. */
+  audioRequiresFfmpeg?: boolean;
   subtitles: boolean;
   danmaku: boolean;
 }

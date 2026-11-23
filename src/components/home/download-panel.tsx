@@ -152,12 +152,15 @@ export function DownloadPanel({
           return sum + singleItemSize;
         }, 0);
   const totalSize = Math.round(estimatedSize);
+  const extractedAudioSizeUnknown = !downloadVideo && saveAudio && features?.audioRequiresFfmpeg;
   // 未选中时展示主分P 本身的体积；仅选中主分P 时也是精确值；其余单条为按码率折算的估算，加「约」提示。
   const singleExact =
     selectedCount === 0 ||
     (selectedCount === 1 && referenceKey !== null && sizeItems[0].key === referenceKey);
   const sizeText =
-    !needsMedia
+    extractedAudioSizeUnknown
+      ? "下载后确定"
+      : !needsMedia
       ? selectionLabel ? "下载后确定" : "未选择资源"
       : totalSize > 0
       ? selectedCount > 1

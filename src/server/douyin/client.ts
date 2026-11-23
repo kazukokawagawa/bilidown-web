@@ -50,6 +50,25 @@ function numOr(value: unknown, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value) ? value : fallback;
 }
 
+function countValue(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value) && value >= 0) return Math.trunc(value);
+  if (typeof value !== "string") return null;
+  const normalized = value.trim().replace(/,/g, "");
+  const match = /^(\d+(?:\.\d+)?)(万|亿)?$/i.exec(normalized);
+  if (!match) return null;
+  const multiplier = match[2] === "万" ? 10_000 : match[2] === "亿" ? 100_000_000 : 1;
+  const count = Number(match[1]) * multiplier;
+  return Number.isFinite(count) && count >= 0 ? Math.trunc(count) : null;
+}
+
+function firstCount(...values: unknown[]): number {
+  for (const value of values) {
+    const count = countValue(value);
+    if (count !== null) return count;
+  }
+  return 0;
+}
+
 /** 从头像/封面这类 { url_list } 结构里取第一张可用图片。 */
 function firstImageUrl(value: unknown): string {
   if (!isRecord(value)) return "";
@@ -215,6 +234,14 @@ interface DouyinItem {
   };
   video?: {
     play_addr?: { uri?: string; url_list?: unknown };
+    bit_rate?: Array<{
+      gear_name?: string;
+      quality_type?: number;
+      bit_rate?: number;
+      data_size?: number | string;
+      is_h265?: boolean;
+      play_addr?: { uri?: string; url_list?: unknown; data_size?: number | string };
+    }>;
     cover?: unknown;
     origin_cover?: unknown;
     duration?: number;
@@ -225,12 +252,15 @@ interface DouyinItem {
   images?: Array<{ url_list?: unknown }>;
   text_extra?: Array<{ hashtag_name?: string }>;
   statistics?: {
-    play_count?: number;
-    digg_count?: number;
-    comment_count?: number;
-    share_count?: number;
-    collect_count?: number;
+    play_count?: number | string;
+    danmaku_count?: number | string;
+    digg_count?: number | string;
+    comment_count?: number | string;
+    share_count?: number | string;
+    collect_count?: number | string;
   };
+  play_count?: number | string;
+  danmaku_count?: number | string;
 }
 
 /** 从分享页 HTML 中提取内联的 _ROUTER_DATA JSON。 */
@@ -252,17 +282,24 @@ function extractRouterData(html: string): Record<string, unknown> | null {
   }
 }
 
-function pickItem(routerData: Record<string, unknown>): DouyinItem | null {
+function pickItem(routerData: Record<string, unknown>, expectedAwemeId: string): DouyinItem | null {
   const loaderData = routerData.loaderData;
   if (!isRecord(loaderData)) return null;
+  let fallback: DouyinItem | null = null;
   for (const value of Object.values(loaderData)) {
     if (!isRecord(value)) continue;
     const info = value.videoInfoRes;
     if (!isRecord(info)) continue;
     const list = info.item_list;
-    if (Array.isArray(list) && isRecord(list[0])) return list[0] as DouyinItem;
+    if (!Array.isArray(list)) continue;
+    for (const candidate of list) {
+      if (!isRecord(candidate)) continue;
+      const item = candidate as DouyinItem;
+      if (!fallback) fallback = item;
+      if (item.aweme_id === expectedAwemeId) return item;
+    }
   }
-  return null;
+  return fallback;
 }
 
 async function fetchShareItem(awemeId: string, ttwid: string): Promise<DouyinItem | null> {
@@ -279,7 +316,7 @@ async function fetchShareItem(awemeId: string, ttwid: string): Promise<DouyinIte
   await raiseForStatus(response, "分享页请求");
   const html = await response.text();
   const routerData = extractRouterData(html);
-  return routerData ? pickItem(routerData) : null;
+  return routerData ? pickItem(routerData, awemeId) : null;
 }
 
 /** 获取作品详情；ttwid 失效（返回骨架页）时刷新一次重试。 */
@@ -301,13 +338,15 @@ export async function getDouyinItem(awemeId: string): Promise<DouyinItem> {
 /** 选取无水印播放地址；play_addr.uri 是稳定的视频标识，ratio 由调用方指定。 */
 function playUriOf(item: DouyinItem): string {
   const playAddr = item.video?.play_addr;
-  if (!isRecord(playAddr)) return "";
-  const uri = strOr(playAddr.uri, "");
-  if (uri) return uri;
-  // 兼容只有 url_list 的旧数据：从 playwm 地址里取 video_id
-  const first = firstImageUrl(playAddr);
-  const match = /[?&]video_id=([^&]+)/.exec(first);
-  return match ? match[1] : "";
+  if (isRecord(playAddr)) {
+    const uri = strOr(playAddr.uri, "");
+    if (uri) return uri;
+    // 兼容只有 url_list 的旧数据：从 playwm 地址里取 video_id
+    const first = firstImageUrl(playAddr);
+    const match = /[?&]video_id=([^&]+)/.exec(first);
+    if (match) return match[1];
+  }
+  return strOr(item.video?.bit_rate?.find((bitrate) => strOr(bitrate.play_addr?.uri, ""))?.play_addr?.uri, "");
 }
 
 function buildPlayUrl(uri: string, ratio: string): string {
@@ -332,10 +371,91 @@ function bestRatio(item: DouyinItem): string {
   const width = numOr(item.video?.width, 0);
   const height = numOr(item.video?.height, 0);
   const shortSide = Math.min(width || 0, height || 0);
-  if (shortSide >= 2160) return "2160p";
+  // 抖音把真正的 4K/原画挂在 `default`；`2160p` 会被回落成 1080p。
+  if (shortSide >= 2160) return "default";
   if (shortSide >= 1080) return "1080p";
   if (shortSide >= 720) return "720p";
   return "540p";
+}
+
+type DouyinBitrate = NonNullable<NonNullable<DouyinItem["video"]>["bit_rate"]>[number];
+
+function bitrateRatio(gearName: string | undefined, fallback: string): string {
+  const match = /(?:^|[_-])(\d{3,4})(?:p|[_-]|$)/i.exec(gearName ?? "");
+  if (!match) return fallback;
+  const height = Number(match[1]);
+  if (height >= 2160) return "default";
+  if (height >= 1440) return "1440p";
+  if (height >= 1080) return "1080p";
+  if (height >= 720) return "720p";
+  if (height >= 540) return "540p";
+  return "360p";
+}
+
+function bitrateQn(bitrate: DouyinBitrate, index: number): number {
+  if (typeof bitrate.quality_type === "number" && Number.isInteger(bitrate.quality_type) && bitrate.quality_type > 0) {
+    return bitrate.quality_type;
+  }
+  const height = Number.parseInt(bitrateRatio(bitrate.gear_name, ""), 10);
+  return height || 1 + index;
+}
+
+function bitrateLabel(bitrate: DouyinBitrate, ratio: string): string {
+  const gearHeight = /(?:^|[_-])(\d{3,4})(?:p|[_-]|$)/i.exec(bitrate.gear_name ?? "");
+  const height = ratio === "default" ? Number(gearHeight?.[1] ?? 0) : Number.parseInt(ratio, 10);
+  const quality =
+    height >= 2160
+      ? "4K 超清"
+      : height >= 1440
+        ? "2K 超清"
+        : height >= 1080
+          ? "1080P 高清"
+          : height >= 720
+            ? "720P 高清"
+            : height >= 540
+              ? "540P 清晰"
+              : "360P 流畅";
+  const highFrameRate = /(?:^|[_-])60(?:fps|帧)?(?:[_-]|$)|高帧/i.test(bitrate.gear_name ?? "");
+  return quality + (highFrameRate ? " 60帧" : "") + (bitrate.is_h265 ? " HEVC" : "");
+}
+
+function douyinBitrates(item: DouyinItem) {
+  const rows = Array.isArray(item.video?.bit_rate) ? item.video.bit_rate : [];
+  const fallbackRatio = bestRatio(item);
+  const bestByKey = new Map<string, {
+    qn: number;
+    label: string;
+    codec: "avc" | "hevc";
+    ratio: string;
+    uri: string;
+    size?: number;
+    bandwidth?: number;
+  }>();
+  rows.forEach((bitrate, index) => {
+    const uri = strOr(bitrate.play_addr?.uri, "");
+    if (!uri) return;
+    const ratio = bitrateRatio(bitrate.gear_name, fallbackRatio);
+    const codec: "avc" | "hevc" = bitrate.is_h265 ? "hevc" : "avc";
+    const qn = bitrateQn(bitrate, index);
+    const key = qn + ":" + codec;
+    const candidate = {
+      qn,
+      label: bitrateLabel(bitrate, ratio),
+      codec,
+      ratio,
+      uri,
+      size: [bitrate.data_size, bitrate.play_addr?.data_size]
+        .map((value) => (typeof value === "number" ? value : typeof value === "string" ? Number(value) : NaN))
+        .find((value) => Number.isFinite(value) && value > 0),
+      bandwidth:
+        typeof bitrate.bit_rate === "number" && Number.isFinite(bitrate.bit_rate) && bitrate.bit_rate > 0
+          ? bitrate.bit_rate
+          : undefined,
+    };
+    const previous = bestByKey.get(key);
+    if (!previous || (candidate.bandwidth ?? 0) > (previous.bandwidth ?? 0)) bestByKey.set(key, candidate);
+  });
+  return Array.from(bestByKey.values()).sort((left, right) => right.qn - left.qn);
 }
 
 function mapImages(item: DouyinItem): string[] {
@@ -383,13 +503,13 @@ export function mapDouyinItem(item: DouyinItem, awemeId: string): VideoInfo {
       url: author.sec_uid ? "https://www.douyin.com/user/" + author.sec_uid : undefined,
     },
     stat: {
-      view: numOr(statistics.play_count, 0),
-      danmaku: 0,
-      reply: numOr(statistics.comment_count, 0),
-      favorite: numOr(statistics.collect_count, 0),
+      view: firstCount(statistics.play_count, item.play_count),
+      danmaku: firstCount(statistics.danmaku_count, item.danmaku_count),
+      reply: firstCount(statistics.comment_count),
+      favorite: firstCount(statistics.collect_count),
       coin: 0,
-      share: numOr(statistics.share_count, 0),
-      like: numOr(statistics.digg_count, 0),
+      share: firstCount(statistics.share_count),
+      like: firstCount(statistics.digg_count),
     },
     pages: playUri ? [page] : [],
     videos: 1,
@@ -397,7 +517,14 @@ export function mapDouyinItem(item: DouyinItem, awemeId: string): VideoInfo {
     collection: null,
     tags: mapTags(item),
     images: mapImages(item),
-    features: { video: Boolean(playUri), audio: false, subtitles: false, danmaku: false },
+    features: {
+      video: Boolean(playUri),
+      audio: Boolean(playUri),
+      audioQuality: false,
+      audioRequiresFfmpeg: true,
+      subtitles: false,
+      danmaku: false,
+    },
     preview: playUri ? { kind: "video", url: buildPlayUrl(playUri, bestRatio(item)) } : undefined,
   };
 }
@@ -413,8 +540,8 @@ export async function getDouyinVideo(input: string): Promise<{ input: ParsedInpu
 
 /* ------------------------------------------------------------------ 取流 */
 
-/** HEAD 探测文件大小；失败不影响下载（仅用于预估体积）。 */
-async function probeSize(url: string): Promise<number | undefined> {
+/** HEAD 探测实际文件大小与 ETag；ETag 可识别被多个 ratio 别名指向的同一流。 */
+async function probeStream(url: string): Promise<{ size?: number; etag?: string }> {
   try {
     const response = await fetch(url, {
       method: "HEAD",
@@ -423,12 +550,51 @@ async function probeSize(url: string): Promise<number | undefined> {
       cache: "no-store",
       signal: AbortSignal.timeout(SIZE_PROBE_TIMEOUT_MS),
     });
-    if (!response.ok) return undefined;
+    if (!response.ok) return {};
     const length = Number.parseInt(response.headers.get("content-length") ?? "", 10);
-    return Number.isFinite(length) && length > 0 ? length : undefined;
+    return {
+      size: Number.isFinite(length) && length > 0 ? length : undefined,
+      etag: response.headers.get("etag") ?? undefined,
+    };
   } catch {
-    return undefined;
+    return {};
   }
+}
+
+function fallbackBitrates(item: DouyinItem) {
+  const uri = playUriOf(item);
+  if (!uri) return [];
+  const width = numOr(item.video?.width, 0);
+  const height = numOr(item.video?.height, 0);
+  const shortSide = Math.min(width || 0, height || 0);
+  const tiers = [
+    { qn: 2160, height: 2160, ratio: "default", label: "4K 超清" },
+    { qn: 1440, height: 1440, ratio: "1440p", label: "1440P 超清" },
+    { qn: 1080, height: 1080, ratio: "1080p", label: "1080P 高清" },
+    { qn: 720, height: 720, ratio: "720p", label: "720P 高清" },
+    { qn: 540, height: 540, ratio: "540p", label: "540P 清晰" },
+    { qn: 480, height: 480, ratio: "480p", label: "480P 清晰" },
+    { qn: 360, height: 360, ratio: "360p", label: "360P 流畅" },
+  ];
+  const available = tiers.filter((tier) => shortSide >= tier.height);
+  if (available.length === 0) {
+    return [{
+      qn: 0,
+      label: qualityLabelOf(item),
+      codec: "avc" as const,
+      ratio: bestRatio(item),
+      uri,
+      size: undefined,
+      bandwidth: undefined,
+    }];
+  }
+  return available.map((tier) => ({
+    ...tier,
+    codec: "avc" as const,
+    uri,
+    size: undefined,
+    bandwidth: undefined,
+  }));
 }
 
 /** 下载 CDN 资源所需的请求头（抖音不校验 Referer，但保留浏览器 UA 更稳）。 */
@@ -436,24 +602,72 @@ export function buildDouyinMediaHeaders(): Record<string, string> {
   return { "User-Agent": MOBILE_USER_AGENT, Referer: REFERER };
 }
 
-/** 抖音每个作品只有一个单文件 MP4（画面+音轨），清晰度由 ratio 决定。 */
-export async function getDouyinStreams(awemeId: string): Promise<StreamsResponse> {
+/** 抖音返回多个编码档位时逐档暴露，旧数据回退到 play_addr 的单档流。 */
+export async function getDouyinStreams(
+  awemeId: string,
+  requestedQn?: number,
+  requestedCodec?: "avc" | "hevc" | "av1",
+  audioOnly = false,
+): Promise<StreamsResponse> {
   const item = await getDouyinItem(awemeId);
-  const playUri = playUriOf(item);
-  if (!playUri) {
+  const bitrates = douyinBitrates(item);
+  const candidatesToProbe = bitrates.length > 0 ? bitrates : fallbackBitrates(item);
+  if (candidatesToProbe.length === 0) {
     throw new HttpError("该抖音作品没有视频流（可能是图集作品）", 422, "DOUYIN_NO_VIDEO");
   }
-  const url = buildPlayUrl(playUri, bestRatio(item));
-  const size = await probeSize(url);
-  const label = qualityLabelOf(item);
+  const candidates = await Promise.all(
+    candidatesToProbe.map(async (candidate) => {
+      const url = buildPlayUrl(candidate.uri, candidate.ratio);
+      const probe = await probeStream(url);
+      return { candidate, url, size: candidate.size ?? probe.size, etag: probe.etag };
+    }),
+  );
+  // Ratio 别名可能返回相同实体；常见别名优先归到 4K/1080/720/540 等标准档位。
+  const aliasPriority = [2160, 1080, 720, 540, 480, 360, 1440];
+  const candidatePriority = (qn: number) => {
+    const index = aliasPriority.indexOf(qn);
+    return index >= 0 ? index : aliasPriority.length + Math.max(0, 100000 - qn);
+  };
+  const seenEtags = new Set<string>();
+  const distinctCandidates = [...candidates]
+    .sort((left, right) => candidatePriority(left.candidate.qn) - candidatePriority(right.candidate.qn))
+    .filter(({ etag }) => {
+      if (!etag) return true;
+      if (seenEtags.has(etag)) return false;
+      seenEtags.add(etag);
+      return true;
+    })
+    .sort((left, right) => right.candidate.qn - left.candidate.qn);
+  const smallestCandidate = [...distinctCandidates].sort((left, right) => {
+    const leftSize = left.size && left.size > 0 ? left.size : Number.POSITIVE_INFINITY;
+    const rightSize = right.size && right.size > 0 ? right.size : Number.POSITIVE_INFINITY;
+    return leftSize - rightSize || left.candidate.qn - right.candidate.qn;
+  })[0];
+  const selectedCandidate = audioOnly
+    ? smallestCandidate
+    : distinctCandidates.find(
+        ({ candidate }) =>
+          candidate.qn === requestedQn && (!requestedCodec || candidate.codec === requestedCodec),
+      ) ??
+      distinctCandidates.find(({ candidate }) => candidate.qn === requestedQn) ??
+      distinctCandidates[0];
+  if (!selectedCandidate) {
+    throw new HttpError("该抖音作品没有可用的视频流", 422, "DOUYIN_NO_VIDEO");
+  }
+  const { candidate, url, size } = selectedCandidate;
   return {
-    qualities: [{ qn: 0, label, codec: "avc", needsLogin: false }],
+    qualities: distinctCandidates.map(({ candidate: option }) => ({
+      qn: option.qn,
+      label: option.label,
+      codec: option.codec,
+      needsLogin: false,
+    })),
     audioQualities: [],
     selected: {
-      qn: 0,
-      label,
-      codec: "avc",
-      video: { url, backupUrls: [], size },
+      qn: candidate.qn,
+      label: candidate.label,
+      codec: candidate.codec,
+      video: { url, backupUrls: [], size, bandwidth: candidate.bandwidth },
       audioOnly: false,
       audioEmbedded: true,
     },

@@ -236,7 +236,12 @@ export function useVideo(): UseVideoResult {
         // 取流逻辑按来源分派；其余前端逻辑只消费统一的 StreamsResponse。
         const response =
           target.source === "douyin"
-            ? await api.douyin.streams({ awemeId: target.bvid })
+            ? await api.douyin.streams({
+                awemeId: target.bvid,
+                qn: options?.qn ?? undefined,
+                codec: options?.codec ?? undefined,
+                audioOnly: options?.audioOnly ?? false,
+              })
             : await api.bili.streams({
                 bvid: target.bvid,
                 cid,
@@ -462,9 +467,20 @@ export function useVideo(): UseVideoResult {
     [qualities, selectedCodec, video, primaryPage, audioOnly, audioQualityId, loadStreams],
   );
 
-  const selectCodec = useCallback((codec: Codec) => {
-    setSelectedCodec(codec);
-  }, []);
+  const selectCodec = useCallback(
+    (codec: Codec) => {
+      setSelectedCodec(codec);
+      if (video?.source !== "douyin" || !primaryPage || selectedQn === null) return;
+      void loadStreams(video, primaryPage.cid, {
+        qn: selectedQn,
+        codec,
+        audioOnly,
+        audioQualityId,
+        preserveVideoSelection: true,
+      });
+    },
+    [video, primaryPage, selectedQn, audioOnly, audioQualityId, loadStreams],
+  );
 
   /** 选择音频质量：立即按当前清晰度/编码重新取流，让「实际音轨/预估大小」同步更新。 */
   const selectAudioQuality = useCallback(

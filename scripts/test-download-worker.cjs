@@ -39,7 +39,7 @@ function loadWorker(mocks, fetch) {
 async function fixture(options = {}) {
   const downloadDir = await fsp.mkdtemp(path.join(os.tmpdir(), "bilidown-worker-test-"));
   const controller = new AbortController();
-  const calls = { streams: 0, ffmpeg: 0, media: [], mkv: [], remux: [], copies: 0 };
+  const calls = { streams: 0, ffmpeg: 0, media: [], mkv: [], remux: [], audioExtracts: [], copies: 0 };
   const tracks = options.tracks ?? ["zh-CN", "en-US"];
   const settings = {
     downloadDir, namingTemplate: "{title}", listFolder: true, downloadThreads: 1,
@@ -75,6 +75,17 @@ async function fixture(options = {}) {
       } };
     },
   });
+  mock("douyin/client", {
+    buildDouyinMediaHeaders: () => ({}),
+    getDouyinStreams: async (awemeId, qn, codec, audioOnly = false) => {
+      calls.douyinStreamRequest = { awemeId, qn, codec, audioOnly };
+      return { selected: {
+        qn, label: qn === 2160 ? "4K 超清" : "1080P 高清", codec, audioOnly: false,
+        video: { url: "https://fixture/douyin-" + String(qn), backupUrls: [], size: 5 },
+        audioEmbedded: true,
+      } };
+    },
+  });
   mock("bili/subtitles", {
     getVideoSubtitles: async () => {
       if (options.subtitleListError) throw new Error("subtitle list unavailable");
@@ -101,6 +112,10 @@ async function fixture(options = {}) {
     mergeDashToMp4: async (input) => {
       if (options.mergeError) throw new Error("mp4 merge failed");
       await fsp.writeFile(input.outputPath, "merged-mp4");
+    },
+    extractAudioToM4a: async (input) => {
+      calls.audioExtracts.push(input);
+      await fsp.writeFile(input.outputPath, "extracted-audio");
     },
     remuxToContainer: async (input) => {
       calls.remux.push(input);
@@ -137,6 +152,52 @@ async function withFixture(options, action) {
 }
 
 test("composable download worker", async (t) => {
+  await t.test("Douyin worker refetches and downloads the task's selected quality", () => withFixture({
+    task: {
+      source: "douyin", bvid: "7587867698244144419", cid: 0, qn: 2160,
+      codec: "hevc", qualityName: "4K 超清", downloadVideo: true,
+    },
+  }, async ({ execute, calls }) => {
+    const result = await execute();
+    assert.equal(result.status, "completed");
+    assert.equal(result.format, "mp4");
+    assert.deepEqual(calls.douyinStreamRequest, {
+      awemeId: "7587867698244144419", qn: 2160, codec: "hevc", audioOnly: false,
+    });
+    assert.ok(calls.media.includes("https://fixture/douyin-2160"));
+    assert.equal(calls.streams, 0);
+  }));
+
+  await t.test("Douyin pure-audio task extracts the embedded track as M4A", () => withFixture({
+    task: {
+      source: "douyin", bvid: "7587867698244144419", cid: 0, qn: 2160,
+      codec: "hevc", qualityName: "4K 超清", downloadVideo: false, saveAudio: true, audioOnly: true,
+    },
+  }, async ({ execute, calls }) => {
+    const result = await execute();
+    assert.equal(result.status, "completed");
+    assert.equal(result.format, "m4a");
+    assert.match(result.fileName, /\.m4a$/);
+    assert.equal(await fsp.readFile(result.filePath, "utf8"), "extracted-audio");
+    assert.equal(calls.audioExtracts.length, 1);
+    assert.deepEqual(calls.douyinStreamRequest, {
+      awemeId: "7587867698244144419", qn: 2160, codec: "hevc", audioOnly: true,
+    });
+    assert.equal(calls.streams, 0);
+  }));
+
+  await t.test("Douyin audio-only without ffmpeg stops before downloading the video", () => withFixture({
+    ffmpegAvailable: false,
+    task: {
+      source: "douyin", bvid: "7587867698244144419", cid: 0, qn: 2160,
+      codec: "hevc", downloadVideo: false, saveAudio: true, audioOnly: true,
+    },
+  }, async ({ execute, calls }) => {
+    await assert.rejects(execute, /需要可用的服务端 FFmpeg/);
+    assert.deepEqual(calls.media, []);
+    assert.equal(calls.audioExtracts.length, 0);
+  }));
+
   await t.test("subtitle-only downloads all languages without streams or ffmpeg", () => withFixture({
     task: { saveSubtitles: true },
   }, async ({ execute, calls }) => {

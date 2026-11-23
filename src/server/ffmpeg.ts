@@ -239,3 +239,28 @@ export async function remuxToContainer(options: {
   args.push(options.outputPath);
   await assertSuccess(command, args, options.signal);
 }
+
+/** 从抖音已下载的单文件 MP4 中提取音轨；优先无损封装，失败时转 AAC。 */
+export async function extractAudioToM4a(options: {
+  ffmpegPath: string | null | undefined;
+  inputPath: string;
+  outputPath: string;
+  signal?: AbortSignal;
+}): Promise<void> {
+  const command = resolveCommand(options.ffmpegPath);
+  const inputArgs = [
+    "-y", "-hide_banner", "-loglevel", "error", "-i", options.inputPath,
+    "-map", "0:a:0", "-vn",
+  ];
+  try {
+    await assertSuccess(command, [...inputArgs, "-c:a", "copy", "-movflags", "+faststart", options.outputPath], options.signal);
+  } catch (error) {
+    options.signal?.throwIfAborted();
+    console.warn("[worker] 抖音音轨无损封装失败，转码为 AAC:", error);
+    await assertSuccess(
+      command,
+      [...inputArgs, "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", options.outputPath],
+      options.signal,
+    );
+  }
+}
