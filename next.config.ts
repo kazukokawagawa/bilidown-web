@@ -1,6 +1,9 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  experimental: {
+    agentUpgrade: "security",
+  },
   // Electron 桌面版会把 .next/standalone 作为内置服务打包，
   // 浏览器部署时该选项不影响正常使用。
   output: "standalone",

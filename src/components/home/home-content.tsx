@@ -41,6 +41,7 @@ export function HomeContent() {
     input,
     setInput,
     video,
+    features,
     parsed,
     isLogin,
     qualityChoices,
@@ -130,7 +131,7 @@ export function HomeContent() {
     <div className="mx-auto max-w-6xl space-y-6 p-4 sm:p-6">
       <PageHeader
         title="解析下载"
-        description="粘贴 B 站视频链接、BV 号或番剧链接，自由组合保存视频、独立音频、字幕与弹幕。"
+        description="支持 B 站视频解析下载与抖音分享链接解析下载。"
       />
 
       <ParseInput
@@ -201,6 +202,7 @@ export function HomeContent() {
               saveDanmaku={saveDanmaku}
               ffmpegAvailable={ffmpegAvailable}
               isLogin={isLogin}
+              features={features}
               loading={streamsLoading || parsing}
               disabled={parsing}
               selectedPartCount={selectedItemCount}
@@ -245,7 +247,7 @@ export function HomeContent() {
         <EmptyState
           icon={Link2}
           title="等待解析视频"
-          description="支持 BV 号、av 号、视频链接、b23.tv 短链，以及番剧 ep/ss。解析后会显示视频信息、分P列表与可选清晰度。"
+          description="支持 B 站 BV/av、番剧链接和抖音分享链接。"
         />
       )}
 

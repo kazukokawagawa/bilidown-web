@@ -20,7 +20,7 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { revealDelay } from "@/components/shared/motion";
+import { FadeInImage, revealDelay } from "@/components/shared/motion";
 import { formatCount, formatDuration, formatUnixDate, stripHtml } from "@/lib/format";
 import type { VideoInfo, VideoPage } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -93,27 +93,39 @@ export function VideoDetailCard({ fill, video, page, isLogin = false }: VideoDet
   // 分区名在匿名请求下可能为空（B 站 view 接口现状），为空时不展示该行
   const tname = video.tname?.trim();
   const collectionTitle = video.collection?.title?.trim();
+  const idLabel = video.idLabel ?? "BV 号";
+  const features = video.features;
+  const isImagePost = !features?.video && Boolean(video.images?.length);
   const rows: DetailRow[] = [
-    { label: "视频类型", value: video.pages.length > 1 ? "多P视频" : "单P视频" },
-    { label: "版权", value: COPYRIGHT_LABELS[video.copyright ?? 0] ?? "未知" },
+    { label: "视频类型", value: isImagePost ? "图集作品" : video.pages.length > 1 ? "多P视频" : "单P视频" },
   ];
+  if (video.copyright !== undefined) rows.push({ label: "版权", value: COPYRIGHT_LABELS[video.copyright] ?? "未知" });
   if (tname) rows.push({ label: "分区", value: tname });
-  rows.push(
-    { label: "BV 号", value: video.bvid, mono: true },
-    { label: "av 号", value: "av" + String(video.aid), mono: true },
-    { label: "分P 数", value: String(video.pages.length > 0 ? video.pages.length : video.videos) + " P" },
-    { label: "当前分P", value: pageLabel },
-  );
+  rows.push({ label: idLabel, value: video.bvid, mono: true });
+  if (video.aid > 0) rows.push({ label: "av 号", value: "av" + String(video.aid), mono: true });
+  if (video.pages.length > 1 || video.videos > 1) {
+    rows.push({ label: "分P 数", value: String(video.pages.length > 0 ? video.pages.length : video.videos) + " P" });
+  }
+  if (page) rows.push({ label: "当前分P", value: pageLabel });
   if (collectionTitle) rows.push({ label: "所属合集", value: collectionTitle });
   rows.push({ label: "发布时间", value: formatUnixDate(video.pubdate) });
 
   const tips = [
-    "该视频只有一个分P，已自动选中 " + pageLabel + "，无需再勾选分P。",
-    isLogin
-      ? "清晰度与编码已按当前账号权限获取，可在右侧自由切换。"
-      : "未登录时高清清晰度不可用，登录后可下载 1080P 及以上清晰度。",
-    "内嵌字幕 / 弹幕需要本机 ffmpeg；任务创建后可在「下载」页查看进度。",
+    video.pages.length <= 1
+      ? "该视频只有一个分P，已自动选中 " + pageLabel + "，无需再勾选分P。"
+      : "已按当前分P取流，可在左侧切换要下载的分P。",
+    isImagePost
+      ? "该作品是图集，暂不支持批量下载，可在上方预览原图。"
+      : video.source === "douyin"
+        ? "抖音作品为无水印单文件 MP4，创建任务后可在「下载」页查看进度。"
+        : isLogin
+          ? "清晰度与编码已按当前账号权限获取，可在右侧自由切换。"
+          : "未登录时高清清晰度不可用，登录后可下载 1080P 及以上清晰度。",
+    features?.video === false
+      ? "当前作品没有可下载的视频流。"
+      : "任务创建后可在「下载」页查看进度。",
   ];
+  if (features?.subtitles) tips.push("内嵌字幕 / 弹幕需要本机 ffmpeg。");
 
   return (
     <Card className={cn("flex min-h-0 flex-col", fill && "lg:flex-1")}>
@@ -199,6 +211,36 @@ export function VideoDetailCard({ fill, video, page, isLogin = false }: VideoDet
                   >
                     <span className="truncate">{tag}</span>
                   </Badge>
+                ))}
+              </div>
+            </section>
+          ) : null}
+
+          {video.images && video.images.length > 0 ? (
+            <section className="space-y-2">
+              <h3 className="flex items-center gap-1.5 text-sm font-medium">
+                <FileText className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
+                图集（{video.images.length} 张）
+              </h3>
+              <div className="grid grid-cols-3 gap-2">
+                {video.images.map((image, index) => (
+                  <a
+                    key={image}
+                    href={image}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="anim-fade-up block overflow-hidden rounded-md border bg-muted"
+                    style={revealDelay(index, 25, 10)}
+                    title="打开原图"
+                  >
+                    <FadeInImage
+                      src={image}
+                      alt={"图集图片 " + String(index + 1)}
+                      referrerPolicy="no-referrer"
+                      loading="lazy"
+                      className="aspect-square w-full object-cover transition-transform duration-300 hover:scale-105"
+                    />
+                  </a>
                 ))}
               </div>
             </section>

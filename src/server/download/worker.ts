@@ -6,6 +6,7 @@ import { getDownloadSelection, hasDownloadSelection } from "@/lib/download-selec
 import type { Codec, DownloadTask, SavedTaskFile, StreamDetail, StreamSource, VideoInfo } from "@/lib/types";
 
 import { buildBiliHeaders, getPlayStreams, getVideoInfo } from "../bili/client";
+import { buildDouyinMediaHeaders, getDouyinStreams } from "../douyin/client";
 import {
   detectFfmpeg,
   mergeDashToMkv,
@@ -541,10 +542,13 @@ export async function executeTask(context: TaskExecutionContext): Promise<Worker
   throwIfAborted(signal);
 
   let videoInfo: VideoInfo | null = null;
-  try {
-    videoInfo = await getVideoInfo({ bvid: task.bvid }, settings.cookie);
-  } catch (error) {
-    console.warn("[worker] 获取视频信息失败，沿用任务快照:", errorMessage(error));
+  const isDouyin = task.source === "douyin";
+  if (!isDouyin) {
+    try {
+      videoInfo = await getVideoInfo({ bvid: task.bvid }, settings.cookie);
+    } catch (error) {
+      console.warn("[worker] 获取视频信息失败，沿用任务快照:", errorMessage(error));
+    }
   }
   throwIfAborted(signal);
   const pageInfo = videoInfo?.pages.find((page) => page.cid === task.cid) ?? videoInfo?.pages[task.page - 1];
@@ -559,16 +563,18 @@ export async function executeTask(context: TaskExecutionContext): Promise<Worker
   const videoTmp = path.join(tmpDir, "video.m4s");
   const audioTmp = path.join(tmpDir, "audio.m4s");
   if (needsMedia) {
-    selected = (await getPlayStreams({
-      bvid: task.bvid,
-      cid: task.cid,
-      qn: task.qn,
-      codec: task.codec,
-      audioOnly: !task.downloadVideo,
-      audioQualityId: task.audioQualityId > 0 ? task.audioQualityId : undefined,
-      cookie: settings.cookie,
-      duration,
-    })).selected;
+    selected = isDouyin
+      ? (await getDouyinStreams(task.bvid)).selected
+      : (await getPlayStreams({
+          bvid: task.bvid,
+          cid: task.cid,
+          qn: task.qn,
+          codec: task.codec,
+          audioOnly: !task.downloadVideo,
+          audioQualityId: task.audioQualityId > 0 ? task.audioQualityId : undefined,
+          cookie: settings.cookie,
+          duration,
+        })).selected;
     throwIfAborted(signal);
     if (task.downloadVideo && !selected.video) throw new Error("该视频没有可用的视频流");
     if (task.saveAudio && !selected.audio) warnings.push("该视频没有可用的音频流，未保存独立音频");
@@ -584,7 +590,7 @@ export async function executeTask(context: TaskExecutionContext): Promise<Worker
       audioQualityName: selected.audioQuality?.label ?? "自动",
       totalBytes: expectedTotal,
     });
-    const headers = buildBiliHeaders(settings.cookie);
+    const headers = isDouyin ? buildDouyinMediaHeaders() : buildBiliHeaders(settings.cookie);
     const threads = normalizeThreads(settings.downloadThreads);
     const progress = { videoDone: 0, videoTotal: 0, audioDone: 0, audioTotal: 0 };
     let totalBytes = expectedTotal;
@@ -683,12 +689,18 @@ export async function executeTask(context: TaskExecutionContext): Promise<Worker
   };
 
   try {
-    const hasAudio = Boolean(selected?.audio);
+    const audioEmbedded = Boolean(selected?.audioEmbedded);
+    const hasAudio = Boolean(selected?.audio) || audioEmbedded;
     const audioKind = selected?.audioQuality?.kind;
     if (task.downloadVideo) {
       const wantMkv = resources.subtitles.length > 0 || Boolean(resources.danmakuSubtitle) ||
         (audioKind !== undefined && audioKind !== "aac");
-      if (canMerge && wantMkv) {
+      if (audioEmbedded) {
+        // 单文件 MP4（如抖音）：画面与音轨已在一起，不做合并/分片
+        mainFile = await saveMedia(videoTmp, ".mp4");
+        format = "mp4";
+        resourceName = mainFile.fileName;
+      } else if (canMerge && wantMkv) {
         const merged = path.join(tmpDir, "merged.mkv");
         let mergedSuccessfully = false;
         try {
@@ -712,7 +724,7 @@ export async function executeTask(context: TaskExecutionContext): Promise<Worker
           subtitleCount = resources.subtitles.length;
         }
       }
-      if (canMerge && !mainFile) {
+      if (canMerge && !mainFile && !audioEmbedded) {
         const merged = path.join(tmpDir, "merged.mp4");
         let mergedSuccessfully = false;
         try {
@@ -758,7 +770,7 @@ export async function executeTask(context: TaskExecutionContext): Promise<Worker
       resourceDir = path.dirname(mainFile.filePath);
     }
 
-    if (task.saveAudio && hasAudio) {
+    if (task.saveAudio && selected?.audio) {
       try {
         const prepared = await prepareAudioOutput({
           source: audioTmp, tmpDir, kind: audioKind, ffmpegAvailable, ffmpegPath: settings.ffmpegPath, signal,

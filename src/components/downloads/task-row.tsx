@@ -213,7 +213,12 @@ export function TaskRow({ task, busy, browserFfmpegAvailable, browserFfmpegBytes
     selection.downloadVideo ? CODEC_NAMES[task.codec] : null,
   ].filter((part): part is string => Boolean(part));
   const badges = taskBadges(task);
-  const sourceUrl = task.sourceUrl || "https://www.bilibili.com/video/" + task.bvid;
+  const idLabel = task.source === "douyin" ? "作品 ID" : "BV 号";
+  const sourceUrl =
+    task.sourceUrl ||
+    (task.source === "douyin"
+      ? "https://www.douyin.com/video/" + task.bvid
+      : "https://www.bilibili.com/video/" + task.bvid);
 
   async function handleReveal() {
     try {
@@ -234,7 +239,7 @@ export function TaskRow({ task, busy, browserFfmpegAvailable, browserFfmpegBytes
   async function handleCopyBv() {
     try {
       await navigator.clipboard.writeText(task.bvid);
-      toast.success("BV 号已复制到剪贴板");
+      toast.success(idLabel + "已复制到剪贴板");
     } catch {
       toast.error("复制失败，请手动复制");
     }
@@ -418,8 +423,8 @@ export function TaskRow({ task, busy, browserFfmpegAvailable, browserFfmpegBytes
               <Button
                 size="icon-sm"
                 variant="outline"
-                title="复制 BV 号"
-                aria-label="复制 BV 号"
+                title={"复制" + idLabel}
+                aria-label={"复制" + idLabel}
                 onClick={() => void handleCopyBv()}
               >
                 <Copy className="h-4 w-4" />

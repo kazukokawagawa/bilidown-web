@@ -17,6 +17,7 @@ const INPUT_TYPE_LABELS: Record<InputType, string> = {
   ep: "番剧 EP",
   ss: "番剧 SS",
   url: "视频链接",
+  douyin: "抖音链接",
 };
 
 interface StatItemProps {
@@ -71,11 +72,13 @@ export function VideoCard({ video, parsed, selectedPages, selectedEpisodesCount 
   const title = stripHtml(video.title);
   const desc = stripHtml(video.desc);
   const isBangumi = video.collection?.source === "pgc";
+  const siteName = video.siteName ?? "B 站";
   // 番剧优先跳转 bangumi 播放页（ep 链接 > view.redirect_url > 普通视频页）
   const externalUrl =
     parsed?.type === "ep" && parsed.epId
       ? "https://www.bilibili.com/bangumi/play/ep" + String(parsed.epId)
       : video.redirectUrl || "https://www.bilibili.com/video/" + video.bvid;
+  const ownerUrl = video.owner.url ?? "https://space.bilibili.com/" + String(video.owner.mid);
 
   return (
     <Card className="hover-lift hover-lift-strong overflow-hidden">
@@ -105,7 +108,7 @@ export function VideoCard({ video, parsed, selectedPages, selectedEpisodesCount 
             <h2 className="line-clamp-2 text-lg leading-snug font-semibold">{title || "无标题视频"}</h2>
             <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
               <a
-                href={"https://space.bilibili.com/" + String(video.owner.mid)}
+                href={ownerUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="flex items-center gap-1.5 hover:text-foreground"
@@ -118,7 +121,7 @@ export function VideoCard({ video, parsed, selectedPages, selectedEpisodesCount 
               </a>
               <span aria-hidden="true">·</span>
               <span>{formatUnixDate(video.pubdate)}</span>
-              <Badge variant="outline" className="font-mono text-[10px]">
+              <Badge variant="outline" className="font-mono text-[10px]" title={video.idLabel ?? "BV 号"}>
                 {video.bvid}
               </Badge>
               {parsed ? (
@@ -144,7 +147,7 @@ export function VideoCard({ video, parsed, selectedPages, selectedEpisodesCount 
             </span>
             <Button variant="link" size="sm" asChild className="group h-auto px-0 text-xs">
               <a href={externalUrl} target="_blank" rel="noopener noreferrer">
-                在 B 站打开
+                在{siteName}打开
                 <ExternalLink className="h-3.5 w-3.5 transition-transform duration-200 group-hover:translate-x-0.5" />
               </a>
             </Button>

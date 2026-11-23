@@ -54,7 +54,7 @@ export function ParseInput({ value, loading, onChange, onParse }: ParseInputProp
           解析视频
         </CardTitle>
         <CardDescription>
-          支持 BV 号 / av 号 / 视频链接 / b23.tv 短链 / 番剧 ep、ss，可直接粘贴带中文标题的分享文案
+          支持 B 站 BV/av、视频/番剧短链与抖音分享链接
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
@@ -62,8 +62,8 @@ export function ParseInput({ value, loading, onChange, onParse }: ParseInputProp
           <Input
             value={value}
             onChange={(event) => onChange(event.target.value)}
-            placeholder="例如：BV1GJ411x7h7 或 https://www.bilibili.com/video/BV1GJ411x7h7"
-            aria-label="视频链接或 BV 号"
+            placeholder="BV/av 号或 B 站、抖音分享链接"
+            aria-label="视频分享链接或编号"
             autoComplete="off"
             spellCheck={false}
             disabled={loading}
@@ -86,7 +86,7 @@ export function ParseInput({ value, loading, onChange, onParse }: ParseInputProp
             </Button>
           </div>
         </form>
-        <p className="text-xs text-muted-foreground">回车即可解析；解析后可选择分P、清晰度和编码，再创建下载任务。</p>
+        <p className="text-xs text-muted-foreground">回车解析；抖音分享文案中的链接会自动提取。</p>
       </CardContent>
     </Card>
   );

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { api, getErrorMessage } from "@/lib/api-client";
 import { hasDownloadSelection } from "@/lib/download-selection";
+import { extractDouyinUrl } from "@/lib/link-input";
 import { selectionKey } from "@/lib/selection";
 import type {
   AudioQualityOption,
@@ -17,10 +18,14 @@ import type {
   QualityOption,
   StreamDetail,
   VideoCollection,
+  VideoFeatures,
   VideoInfo,
   VideoPage,
   VideoResponse,
 } from "@/lib/types";
+
+/** 来源未声明功能时的兼容默认值：与 B 站能力一致。 */
+const DEFAULT_FEATURES: VideoFeatures = { video: true, audio: true, subtitles: true, danmaku: true };
 
 function uniqueCodecs(qualities: QualityOption[], qn: number): Codec[] {
   const codecs: Codec[] = [];
@@ -66,8 +71,10 @@ export interface UseVideoResult extends DownloadSelection {
   /** 输入框内容 */
   input: string;
   setInput: (value: string) => void;
-  /** 已解析的视频信息 */
+  /** 已解析的视频信息（B 站 / 抖音共用同一结构） */
   video: VideoInfo | null;
+  /** 当前来源实际支持的保存内容（未声明时全部支持） */
+  features: VideoFeatures;
   parsed: ParsedInput | null;
   isLogin: boolean;
   /** 去重后的清晰度列表（高 -> 低） */
@@ -146,6 +153,8 @@ export function useVideo(): UseVideoResult {
   const [parsing, setParsing] = useState(false);
   const [streamsLoading, setStreamsLoading] = useState(false);
   const [creating, setCreating] = useState(false);
+  /** 当前来源实际支持的保存内容；未声明时全部可用 */
+  const features = video?.features ?? DEFAULT_FEATURES;
 
   const inputRef = useRef("");
   const parseSeq = useRef(0);
@@ -207,7 +216,7 @@ export function useVideo(): UseVideoResult {
 
   const loadStreams = useCallback(
     async (
-      bvid: string,
+      target: VideoInfo,
       cid: number,
       options?: {
         qn?: number | null;
@@ -224,14 +233,18 @@ export function useVideo(): UseVideoResult {
         options?.audioQualityId && options.audioQualityId > 0 ? options.audioQualityId : undefined;
       setStreamsLoading(true);
       try {
-        const response = await api.bili.streams({
-          bvid,
-          cid,
-          qn: options?.qn ?? undefined,
-          codec: options?.codec ?? undefined,
-          audioOnly: options?.audioOnly ?? false,
-          audioQualityId: requestedAudioQualityId,
-        });
+        // 取流逻辑按来源分派；其余前端逻辑只消费统一的 StreamsResponse。
+        const response =
+          target.source === "douyin"
+            ? await api.douyin.streams({ awemeId: target.bvid })
+            : await api.bili.streams({
+                bvid: target.bvid,
+                cid,
+                qn: options?.qn ?? undefined,
+                codec: options?.codec ?? undefined,
+                audioOnly: options?.audioOnly ?? false,
+                audioQualityId: requestedAudioQualityId,
+              });
         if (seq !== streamsSeq.current) return null;
         // 音频质量列表与「实际音轨」始终随取流结果更新（防御式兜底旧版接口未返回的情况）
         setAudioQualities(response.audioQualities ?? []);
@@ -284,7 +297,7 @@ export function useVideo(): UseVideoResult {
       if (!video || !page || !needsMedia) return;
       if (streamsCidRef.current === page.cid) return;
       streamsCidRef.current = page.cid;
-      void loadStreams(video.bvid, page.cid, {
+      void loadStreams(video, page.cid, {
         qn: options?.qn ?? selectedQn,
         codec: options?.codec ?? selectedCodec,
         audioOnly: options?.audioOnly ?? audioOnly,
@@ -298,15 +311,18 @@ export function useVideo(): UseVideoResult {
     async (value?: string): Promise<VideoResponse | null> => {
       const text = (value ?? inputRef.current).trim();
       if (!text) {
-        toast.error("请先输入 BV 号、视频链接或番剧 ep/ss");
+        toast.error("请先输入 BV 号、视频链接或抖音分享链接");
         return null;
       }
       parseSeq.current += 1;
       streamsSeq.current += 1;
       const seq = parseSeq.current;
+
+      const isDouyin = Boolean(extractDouyinUrl(text)) || /^\d{6,25}$/.test(text);
+
       setParsing(true);
       try {
-        const response = await api.bili.video(text);
+        const response = isDouyin ? await api.douyin.video(text) : await api.bili.video(text);
         if (seq !== parseSeq.current) return null;
         const nextVideo = response.video;
         const collection = nextVideo.collection;
@@ -339,13 +355,15 @@ export function useVideo(): UseVideoResult {
         setSaveSubtitles(false);
         // 解析新视频时恢复设置页的默认音频质量（0 = 自动）
         setAudioQualityIdState(defaults.audioQualityId ?? 0);
-        setEmbedSubtitles(defaults.embedSubtitles);
-        setEmbedDanmaku(defaults.embedDanmaku);
-        setSaveDanmaku(defaults.saveDanmaku);
+        // 来源不支持的内嵌/资源选项直接关闭，避免创建出无法执行的任务
+        const nextFeatures = nextVideo.features;
+        setEmbedSubtitles(nextFeatures ? nextFeatures.subtitles && nextFeatures.video && defaults.embedSubtitles : defaults.embedSubtitles);
+        setEmbedDanmaku(nextFeatures ? nextFeatures.danmaku && nextFeatures.video && defaults.embedDanmaku : defaults.embedDanmaku);
+        setSaveDanmaku(nextFeatures ? nextFeatures.danmaku && defaults.saveDanmaku : defaults.saveDanmaku);
         setParsing(false);
         streamsCidRef.current = primary?.cid ?? null;
         if (primary) {
-          void loadStreams(nextVideo.bvid, primary.cid, {
+          void loadStreams(nextVideo, primary.cid, {
             qn: defaults.qn,
             codec: defaults.codec,
             audioOnly: false,
@@ -434,7 +452,7 @@ export function useVideo(): UseVideoResult {
       setSelectedCodec(nextCodec);
       if (!video || !primaryPage) return;
       streamsCidRef.current = primaryPage.cid;
-      void loadStreams(video.bvid, primaryPage.cid, {
+      void loadStreams(video, primaryPage.cid, {
         qn,
         codec: nextCodec,
         audioOnly,
@@ -454,7 +472,7 @@ export function useVideo(): UseVideoResult {
       const nextId = id > 0 ? id : 0;
       setAudioQualityIdState(nextId);
       if (!video || !primaryPage) return;
-      void loadStreams(video.bvid, primaryPage.cid, {
+      void loadStreams(video, primaryPage.cid, {
         qn: selectedQn,
         codec: selectedCodec,
         audioOnly,
@@ -479,7 +497,7 @@ export function useVideo(): UseVideoResult {
       }
       if (!video || !primaryPage) return;
       streamsCidRef.current = primaryPage.cid;
-      void loadStreams(video.bvid, primaryPage.cid, {
+      void loadStreams(video, primaryPage.cid, {
         qn: selectedQn,
         codec: selectedCodec,
         audioOnly: !nextDownloadVideo && nextSaveAudio,
@@ -495,8 +513,8 @@ export function useVideo(): UseVideoResult {
   );
 
   const setSaveAudio = useCallback(
-    (value: boolean) => updateMediaSelection(downloadVideo, value),
-    [updateMediaSelection, downloadVideo],
+    (value: boolean) => updateMediaSelection(downloadVideo, features.audio ? value : false),
+    [updateMediaSelection, downloadVideo, features.audio],
   );
 
   const createDownloads = useCallback(async (): Promise<DownloadTask[]> => {
@@ -504,7 +522,12 @@ export function useVideo(): UseVideoResult {
       toast.error("请先勾选要下载的分P或合集剧集");
       return [];
     }
-    const selection = { downloadVideo, saveAudio, saveSubtitles, saveDanmaku };
+    const selection = {
+      downloadVideo: downloadVideo && features.video,
+      saveAudio: saveAudio && features.audio,
+      saveSubtitles: saveSubtitles && features.subtitles,
+      saveDanmaku: saveDanmaku && features.danmaku,
+    };
     if (!hasDownloadSelection(selection)) {
       toast.error("请至少选择一种要保存的资源");
       return [];
@@ -542,6 +565,7 @@ export function useVideo(): UseVideoResult {
       planned.set(key, {
         label: "第 " + String(page.page) + " P",
         input: {
+          source: video.source,
           bvid: video.bvid,
           aid: video.aid,
           cid: page.cid,
@@ -551,16 +575,19 @@ export function useVideo(): UseVideoResult {
           cover: video.cover,
           upName: video.owner.name,
           qn: taskQn,
+          qualityName: selectedStream?.label,
           codec: taskCodec,
           audioOnly,
           ...selection,
           audioQualityId: audioQualityId > 0 ? audioQualityId : null,
-          embedSubtitles: downloadVideo && embedSubtitles,
+          embedSubtitles: selection.downloadVideo && embedSubtitles,
           listTitle: hasMultiplePages ? video.title : null,
           listIndex: page.page,
-          embedDanmaku: downloadVideo && embedDanmaku,
+          embedDanmaku: selection.downloadVideo && embedDanmaku,
           sourceUrl:
-            "https://www.bilibili.com/video/" + video.bvid + (page.page > 1 ? "?p=" + String(page.page) : ""),
+            video.source === "douyin"
+              ? (video.redirectUrl ?? "https://www.douyin.com/video/" + video.bvid)
+              : "https://www.bilibili.com/video/" + video.bvid + (page.page > 1 ? "?p=" + String(page.page) : ""),
         },
       });
     }
@@ -570,6 +597,7 @@ export function useVideo(): UseVideoResult {
       planned.set(key, {
         label: episode.title || "合集剧集",
         input: {
+          source: video.source,
           bvid: episode.bvid,
           aid: episode.aid,
           cid: episode.cid,
@@ -579,14 +607,15 @@ export function useVideo(): UseVideoResult {
           cover: episode.cover || video.cover,
           upName: video.owner.name,
           qn: taskQn,
+          qualityName: selectedStream?.label,
           codec: taskCodec,
           audioOnly,
           ...selection,
           audioQualityId: audioQualityId > 0 ? audioQualityId : null,
-          embedSubtitles: downloadVideo && embedSubtitles,
+          embedSubtitles: selection.downloadVideo && embedSubtitles,
           listTitle: collection?.title ?? null,
           listIndex: episodeIndexes.get(episode.id) ?? null,
-          embedDanmaku: downloadVideo && embedDanmaku,
+          embedDanmaku: selection.downloadVideo && embedDanmaku,
           sourceUrl: episode.sourceUrl ?? "https://www.bilibili.com/video/" + episode.bvid,
         },
       });
@@ -619,6 +648,7 @@ export function useVideo(): UseVideoResult {
     return created;
   }, [
     video,
+    features,
     selectedPages,
     selectedEpisodes,
     selectedQn,
@@ -667,6 +697,7 @@ export function useVideo(): UseVideoResult {
     input,
     setInput,
     video,
+    features,
     parsed,
     isLogin,
     qualityChoices,

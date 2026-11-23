@@ -17,6 +17,14 @@ const URL_SAFE_CHAR = /[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]/;
 const VIDEO_ID = /(?:BV[0-9A-Za-z]{10}|av\d{1,12}|ep\d{1,12}|ss\d{1,12})/i;
 /** B 站域名（用于判断一段文本是不是 B 站链接）。 */
 const BILIBILI_HOST = /^https?:\/\/[^\s]*?(?:bilibili\.com|b23\.tv|bili2233\.(?:cn|com))\//i;
+/** 当前支持识别的抖音分享域名；解析过程不访问这些地址。 */
+const DOUYIN_HOSTS = new Set([
+  "douyin.com",
+  "www.douyin.com",
+  "v.douyin.com",
+  "iesdouyin.com",
+  "www.iesdouyin.com",
+]);
 
 /** 裁掉 URL 末尾的中文、全角标点与包裹用的右括号。 */
 function trimUrlTail(value: string): string {
@@ -51,4 +59,30 @@ export function extractBilibiliTarget(input: string | null | undefined): string 
   if (BILIBILI_HOST.test(value)) return value;
   const id = VIDEO_ID.exec(value);
   return id ? id[0] : null;
+}
+
+/** 从分享文案中提取抖音链接，仅规范化 URL，不跟随短链或请求媒体内容。 */
+export function extractDouyinUrl(input: string | null | undefined): string | null {
+  if (!input) return null;
+  const value = extractShareInput(input);
+  if (!value) return null;
+
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return null;
+  }
+
+  if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password || url.port) {
+    return null;
+  }
+
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  if (!DOUYIN_HOSTS.has(host) || url.pathname === "/") return null;
+
+  url.protocol = "https:";
+  url.hostname = host;
+  url.hash = "";
+  return url.toString();
 }

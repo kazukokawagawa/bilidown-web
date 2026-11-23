@@ -109,6 +109,11 @@ export const api = {
     resolve: (input: string) =>
       request<ResolveResponse>("/api/bili/resolve", { method: "POST", body: JSON.stringify({ input }) }),
   },
+  douyin: {
+    video: (input: string) => request<VideoResponse>("/api/douyin/video" + qs({ input })),
+    streams: (params: { awemeId: string }) =>
+      request<StreamsResponse>("/api/douyin/streams" + qs({ awemeId: params.awemeId })),
+  },
   tasks: {
     list: () => request<TasksResponse>("/api/tasks"),
     create: (input: CreateTaskInput) =>

@@ -1,4 +1,4 @@
-import type { Codec, DownloadTask, SavedTaskFile, TaskStatus } from "@/lib/types";
+import type { Codec, DownloadTask, SavedTaskFile, TaskStatus, VideoSource } from "@/lib/types";
 import { getDownloadSelection, hasDownloadSelection } from "@/lib/download-selection";
 
 import { readJsonFile, TASKS_FILE, writeJsonAtomic } from "./paths";
@@ -80,8 +80,11 @@ export function normalizeTask(raw: unknown): DownloadTask | null {
   if (!isRecord(raw)) return null;
   const id = typeof raw.id === "string" && raw.id.trim() ? raw.id.trim() : "";
   const bvid = typeof raw.bvid === "string" && raw.bvid.trim() ? raw.bvid.trim() : "";
-  const cid = num(raw.cid, 0);
-  if (!id || !bvid || cid <= 0) return null;
+  // 抖音任务没有分P与弹幕 cid（为 0），不能按 B 站规则要求 cid > 0。
+  const source: VideoSource = raw.source === "douyin" ? "douyin" : "bilibili";
+  const isDouyin = source === "douyin";
+  const cid = Math.max(0, Math.trunc(num(raw.cid, 0)));
+  if (!id || !bvid || (!isDouyin && cid <= 0)) return null;
 
   const codec = VALID_CODECS.includes(raw.codec as Codec) ? (raw.codec as Codec) : "avc";
   const status = VALID_STATUSES.includes(raw.status as TaskStatus) ? (raw.status as TaskStatus) : "error";
@@ -100,6 +103,7 @@ export function normalizeTask(raw: unknown): DownloadTask | null {
 
   return {
     id,
+    source,
     bvid,
     aid: num(raw.aid, 0),
     cid,
@@ -129,7 +133,10 @@ export function normalizeTask(raw: unknown): DownloadTask | null {
     updatedAt: num(raw.updatedAt, createdAt),
     startedAt: nullableNum(raw.startedAt),
     finishedAt: nullableNum(raw.finishedAt),
-    sourceUrl: str(raw.sourceUrl, `https://www.bilibili.com/video/${bvid}`),
+    sourceUrl: str(
+      raw.sourceUrl,
+      isDouyin ? "https://www.douyin.com/video/" + bvid : "https://www.bilibili.com/video/" + bvid,
+    ),
     ...selection,
     audioOnly: !selection.downloadVideo && selection.saveAudio,
     savedFiles: normalizeSavedFiles(raw.savedFiles),

@@ -5,7 +5,10 @@
 
 /* ------------------------------------------------------------------ Bilibili */
 
-export type InputType = "bvid" | "av" | "b23" | "ep" | "ss" | "url";
+export type InputType = "bvid" | "av" | "b23" | "ep" | "ss" | "url" | "douyin";
+
+/** 视频来源平台；缺省视为 B 站（兼容旧任务与旧快照）。 */
+export type VideoSource = "bilibili" | "douyin";
 
 export interface ParsedInput {
   type: InputType;
@@ -13,6 +16,8 @@ export interface ParsedInput {
   aid?: number;
   epId?: number;
   seasonId?: number;
+  /** 抖音作品 id（aweme_id） */
+  awemeId?: string;
   url?: string;
 }
 
@@ -20,6 +25,22 @@ export interface VideoOwner {
   mid: number;
   name: string;
   face: string;
+  /** 作者主页地址；缺省时前端回退到 B 站空间页 */
+  url?: string;
+}
+
+/** 某来源实际支持的保存内容；缺省表示全部支持。 */
+export interface VideoFeatures {
+  video: boolean;
+  audio: boolean;
+  subtitles: boolean;
+  danmaku: boolean;
+}
+
+/** 在线预览方式：iframe 用平台官方播放器，video 直接用媒体地址。 */
+export interface VideoPreview {
+  kind: "iframe" | "video";
+  url: string;
 }
 
 export interface VideoStat {
@@ -75,6 +96,9 @@ export interface VideoCollection {
 }
 
 export interface VideoInfo {
+  /** 来源平台；缺省为 bilibili */
+  source?: VideoSource;
+  /** 作品编号：B 站为 BV 号，抖音为 aweme_id */
   bvid: string;
   aid: number;
   title: string;
@@ -96,6 +120,16 @@ export interface VideoInfo {
   collection: VideoCollection | null;
   /** 视频标签（仅单P/无列表时由服务端补充，最多 20 个） */
   tags?: string[];
+  /** 来源平台展示名（如「B 站」「抖音」）；缺省为 B 站 */
+  siteName?: string;
+  /** 作品编号的展示标签（如「BV 号」「作品 ID」）；缺省为「BV 号」 */
+  idLabel?: string;
+  /** 该来源支持保存的内容；缺省全部支持 */
+  features?: VideoFeatures;
+  /** 在线预览配置；缺省使用 B 站官方播放器（按 bvid/page 构造） */
+  preview?: VideoPreview;
+  /** 图片作品（抖音图集）的图片地址列表 */
+  images?: string[];
 }
 
 export type Codec = "avc" | "hevc" | "av1";
@@ -136,6 +170,8 @@ export interface StreamDetail {
   video?: StreamSource;
   audio?: StreamSource;
   audioOnly: boolean;
+  /** 视频流本身已包含音轨（如抖音单文件 MP4），无需再合并音频 */
+  audioEmbedded?: boolean;
   /** 实际选中的音频质量；没有音轨时为 undefined */
   audioQuality?: AudioQualityOption;
 }
@@ -225,6 +261,9 @@ export interface SavedTaskFile {
 
 export interface DownloadTask extends DownloadSelection {
   id: string;
+  /** 来源平台；缺省为 bilibili */
+  source?: VideoSource;
+  /** 作品编号：B 站为 BV 号，抖音为 aweme_id */
   bvid: string;
   aid: number;
   cid: number;
@@ -280,10 +319,14 @@ export interface DownloadTask extends DownloadSelection {
 }
 
 export interface CreateTaskInput {
+  /** 来源平台；缺省为 bilibili */
+  source?: VideoSource;
   bvid: string;
   aid: number;
   cid: number;
   page: number;
+  /** 清晰度展示名（抖音等非 B 站来源由解析结果提供） */
+  qualityName?: string;
   title: string;
   partTitle: string;
   cover: string;

@@ -69,7 +69,7 @@ npm run electron:build
 
 | 路由 | 功能 |
 |---|---|
-| `/` 首页 | 解析任意输入（BV/av/链接/b23 短链/ep/ss，**可直接粘贴带中文标题的分享文案**）→ 展示视频信息、封面、UP主、统计、**分P列表、合集（ugc_season）与番剧 season 剧集列表（正片 + PV/预告等小节）** → 勾选分P/合集/剧集批量下载（**多选时下载面板按各条目时长汇总「预计总大小」**）、清晰度、编码（AVC/HEVC/AV1）、**音频质量（自动 / Hi-Res 无损 / 杜比全景声 / 192K / 132K / 64K）**、仅音频、**内嵌弹幕 / 单独保存弹幕文件** → 批量创建下载任务（列表下载按列表名建子文件夹）；官方 iframe 在线预览；**单P视频（无分P/合集列表）左栏展示完整详情卡：完整简介、全部数据、视频参数、B站标签与下载提示，卡片与右栏底部对齐不留空白**；最近任务 |
+| `/` 首页 | 解析任意输入（BV/av/链接/b23 短链/ep/ss/**抖音分享链接或作品 ID**，**可直接粘贴带中文标题的分享文案**）→ 展示视频信息、封面、UP主、统计、**分P列表、合集（ugc_season）与番剧 season 剧集列表（正片 + PV/预告等小节）** → 勾选分P/合集/剧集批量下载（**多选时下载面板按各条目时长汇总「预计总大小」**）、清晰度、编码（AVC/HEVC/AV1）、**音频质量（自动 / Hi-Res 无损 / 杜比全景声 / 192K / 132K / 64K）**、仅音频、**内嵌弹幕 / 单独保存弹幕文件** → 批量创建下载任务（列表下载按列表名建子文件夹）；官方 iframe 在线预览；**单P视频（无分P/合集列表）左栏展示完整详情卡：完整简介、全部数据、视频参数、B站标签与下载提示，卡片与右栏底部对齐不留空白**；最近任务 |
 | `/search` 搜索 | **增强功能**（原桌面版没有关键词搜索接口）：B站关键词搜索（视频/UP主、排序、分页）；搜索不可用时可直接回首页粘贴链接 |
 | `/downloads` 下载 | 任务统计 + 状态 Tabs；实时进度（SSE）、速度、剩余时间；暂停/继续/取消/重试/删除；下载文件、复制路径；**列表名 / 内嵌弹幕 / 弹幕文件徽标与弹幕数量、弹幕文件夹路径**；**服务端无 ffmpeg 时的「浏览器合并」（ffmpeg.wasm，手机网页端可用）与音视频分片单独下载**；导出/导入 JSON、清理已完成、清空全部 |
 | `/account` 账号 | B站扫码登录（服务端保存 Cookie）、用户信息、退出登录；登录后可下载 1080P+ 等高清清晰度 |
@@ -83,6 +83,15 @@ npm run electron:build
 - 下载页按实际生成的文件分别提供下载入口，包括各语言 SRT、XML、ASS 和独立音频。视频、浏览器合并和原始分片下载仍按原有方式使用。
 - 字幕、弹幕或额外音频不可用时，保留已保存的其他文件并显示提示；纯资源任务没有任何可保存内容时标记失败并说明原因。音视频主下载失败仍会使任务失败。字幕是否可用取决于视频本身与当前登录权限。
 - API 新增 `downloadVideo`、`saveAudio`、`saveSubtitles`，并沿用 `saveDanmaku`。旧请求的 `audioOnly` 继续兼容；完成任务的 `savedFiles` 记录独立文件，使用 `GET /api/tasks/[id]/file?file=<索引>` 下载。
+
+### 抖音分享链接解析
+
+- 输入框可直接粘贴抖音完整分享文案、`https://v.douyin.com/...` 短链、`https://www.douyin.com/video/<id>` 或纯数字作品 ID。
+- 解析不走需要 `a_bogus` 签名的 Web API，而是复用 H5 分享页链路：短链 302 → `aweme_id` → `www.iesdouyin.com/share/video/<id>/` → 内联 `_ROUTER_DATA`，首次请求会用 ttwid 注册接口取匿名 Cookie 并缓存（详见 `src/server/douyin/client.ts`）。
+- 播放地址取 `video.play_addr.uri` 拼 `https://www.douyin.com/aweme/v1/play/?video_id=...`（`play` 为无水印，页面里的 `playwm` 不是），作品本身是单文件 MP4（已含音轨）。
+- 服务端把抖音作品映射成与 B 站相同的 `VideoInfo` / `StreamsResponse` 契约（`source="douyin"` + `features` 声明可用能力），前端不再有「抖音专属卡片」：同一套视频卡、详情卡、下载选项与下载页直接渲染，只是按 `features` 隐藏来源不支持的字幕/弹幕/独立音频选项。
+- 下载任务只保存作品 ID，worker 执行时重新解析获取新鲜直链（抖音 CDN 地址带时效签名），直接落盘 `.mp4`，不经过 ffmpeg 合并。
+- 当前不支持：抖音图集批量下载、独立音频、字幕与弹幕（作品页不提供对应数据）。
 
 ### 下载流程（与原版对应）
 
@@ -193,7 +202,7 @@ bilidown-web/
 │  │  ├─ page.tsx               # 首页
 │  │  ├─ search/ account/ downloads/ settings/ tools/
 │  │  └─ api/                   # B站代理、任务、设置、系统、工具等 Route Handlers
-│  ├─ server/                   # 服务端：bili 客户端/WBI、下载引擎、ffmpeg、浏览器 ffmpeg 资源检测、存储、SSE、设置
+│  ├─ server/                   # 服务端：bili 客户端/WBI、douyin 解析、下载引擎、ffmpeg、浏览器 ffmpeg 资源检测、存储、SSE、设置
 │  ├─ lib/                      # 类型契约、常量、API client、格式化、browser-ffmpeg.ts（浏览器合并）
 │  ├─ hooks/                    # use-video/use-search/use-tasks/use-settings/use-account
 │  └─ components/               # ui(shadcn) / layout / shared / home / search / downloads / account / settings / tools
@@ -202,6 +211,7 @@ bilidown-web/
 ## API 一览
 
 - B站：`/api/bili/video`、`/api/bili/streams`、`/api/bili/search`、`/api/bili/suggest`、`/api/bili/nav`、`/api/bili/login/qrcode`、`/api/bili/login/poll`、`/api/bili/logout`、`/api/bili/resolve`
+- 抖音：`/api/douyin/video`（GET `input`，返回与 B 站同构的 VideoResponse）、`/api/douyin/streams`（GET `awemeId`，单文件 MP4 流）
 - 任务：`/api/tasks`（GET/POST/DELETE）、`/api/tasks/[id]/action`、`/api/tasks/[id]/file`（`?part=video|audio` 单独下载未合并的音视频分片，支持 Range）、`/api/tasks/[id]/reveal`、`/api/tasks/events`（SSE）、`/api/tasks/export`、`/api/tasks/import`
 - 设置/系统：`/api/settings`（GET/PUT）、`/api/system/info`、`/api/update/check`
 - 工具：`/api/tools/audio-to-mp3`、`/api/tools/mux`（multipart 上传，服务端 ffmpeg 处理）
@@ -258,6 +268,8 @@ bilidown-web/
 - 番剧剧集列表来自 `pgc/view/web/season`：可下载清晰度与权限跟随当前登录账号（大会员/付费/地区限制与网页端一致）；PV/预告等小节会作为独立小节列出，批量全选时也会一并创建任务，可按需取消勾选。
 - 杜比全景声 / Hi-Res 无损音频需要大会员：接口未返回对应音轨时下拉中不会出现，显式请求不可用音轨会自动回退到自动选择。
 - 仅音频选择 Hi-Res 无损时默认输出 `.flac`（需要服务端 ffmpeg 转封装）；ffmpeg 不可用或转封装失败会保存原始 `.m4s` 分片并给出提示，不会生成伪 `.flac` 文件。
+- 抖音解析依赖其 H5 分享页与匿名 ttwid Cookie：接口/风控变化时可能临时失效；作品被删除、私密或触发验证码时无法解析（返回明确错误而不是空数据）。抖音直链带时效签名，下载任务执行时会重新解析，因此暂停很久后恢复仍能取到新地址。
+- 抖音作品为单文件 MP4：不支持分P、清晰度切换、独立音频、字幕、弹幕与图集批量下载；任务页面里的音量/音轨等 B 站专属徽标不会出现。
 - 视频任务选择杜比全景声 / Hi-Res 无损音轨时输出容器自动改为 `.mkv`（MP4 对这类音轨兼容性差），与内嵌字幕/弹幕触发的 MKV 行为一致。
 
 ## 验证记录（合集批量 / 列表文件夹 / 弹幕功能）

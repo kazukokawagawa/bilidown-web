@@ -153,6 +153,7 @@ export class TaskManager {
     const audioQualityId = normalizeAudioQualityId(input.audioQualityId);
     const task: DownloadTask = {
       id: randomUUID(),
+      source: input.source ?? "bilibili",
       bvid: input.bvid,
       aid: input.aid,
       cid: input.cid,
@@ -162,7 +163,7 @@ export class TaskManager {
       cover: input.cover,
       upName: input.upName,
       qn: input.qn,
-      qualityName: QUALITY_LABELS[input.qn] ?? "清晰度 " + input.qn,
+      qualityName: input.qualityName?.trim() || QUALITY_LABELS[input.qn] || "清晰度 " + input.qn,
       codec: input.codec,
       audioQualityId,
       audioQualityName: audioQualityLabel(audioQualityId),

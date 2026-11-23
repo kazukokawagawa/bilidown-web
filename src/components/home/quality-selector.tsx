@@ -10,7 +10,7 @@ import { Switch } from "@/components/ui/switch";
 import { revealDelay } from "@/components/shared/motion";
 import { AUTO_AUDIO_QUALITY_LABEL, CODEC_NAMES, QUALITY_LABELS } from "@/lib/constants";
 import { hasDownloadSelection } from "@/lib/download-selection";
-import type { AudioQualityOption, Codec, DownloadSelection, QualityOption } from "@/lib/types";
+import type { AudioQualityOption, Codec, DownloadSelection, QualityOption, VideoFeatures } from "@/lib/types";
 
 interface QualitySelectorProps extends DownloadSelection {
   qualities: QualityOption[];
@@ -24,6 +24,8 @@ interface QualitySelectorProps extends DownloadSelection {
   embedDanmaku: boolean;
   ffmpegAvailable: boolean;
   isLogin: boolean;
+  /** 当前来源支持保存的内容 */
+  features: VideoFeatures;
   loading: boolean;
   disabled?: boolean;
   selectedPartCount?: number;
@@ -77,6 +79,7 @@ export function QualitySelector({
   embedDanmaku,
   ffmpegAvailable,
   isLogin,
+  features,
   loading,
   disabled,
   selectedPartCount = 0,
@@ -116,6 +119,7 @@ export function QualitySelector({
             disabled={disabled}
             index={0}
           />
+          {features.audio ? (
           <ResourceToggle
             id="save-audio"
             label="独立音频"
@@ -127,6 +131,8 @@ export function QualitySelector({
             disabled={disabled}
             index={1}
           />
+          ) : null}
+          {features.subtitles ? (
           <ResourceToggle
             id="save-subtitles"
             label="SRT 字幕"
@@ -136,6 +142,8 @@ export function QualitySelector({
             disabled={disabled}
             index={2}
           />
+          ) : null}
+          {features.danmaku ? (
           <ResourceToggle
             id="save-danmaku"
             label="XML / ASS 弹幕"
@@ -145,6 +153,7 @@ export function QualitySelector({
             disabled={disabled}
             index={3}
           />
+          ) : null}
         </div>
 
         {!hasSelection ? (
@@ -202,6 +211,7 @@ export function QualitySelector({
                 </div>
               </>
             ) : null}
+            {features.audio ? (
             <div className="space-y-2">
               <Label htmlFor="audio-quality-select">音频质量</Label>
               <Select
@@ -228,12 +238,14 @@ export function QualitySelector({
                 {selectedAudioQuality ? "实际音轨：" + selectedAudioQuality.label : "自动选择账号可用的最佳音轨"}
               </p>
             </div>
+            ) : null}
           </>
         ) : null}
 
-        {downloadVideo ? (
+        {downloadVideo && (features.subtitles || features.danmaku) ? (
           <div className="space-y-2 border-t pt-4">
             <p className="text-xs font-medium text-muted-foreground">视频内嵌选项</p>
+            {features.subtitles ? (
             <ResourceToggle
               id="embed-subtitles"
               label="内嵌字幕（MKV）"
@@ -243,6 +255,8 @@ export function QualitySelector({
               disabled={disabled || !ffmpegAvailable}
               index={4}
             />
+            ) : null}
+            {features.danmaku ? (
             <ResourceToggle
               id="embed-danmaku"
               label="内嵌弹幕（MKV 软字幕）"
@@ -252,9 +266,10 @@ export function QualitySelector({
               disabled={disabled || !ffmpegAvailable}
               index={5}
             />
+            ) : null}
           </div>
         ) : null}
-        {downloadVideo && !ffmpegAvailable ? (
+        {downloadVideo && !ffmpegAvailable && (features.subtitles || features.danmaku) ? (
           <p className="text-xs text-amber-600 dark:text-amber-400">
             未检测到 ffmpeg：内嵌字幕与内嵌弹幕不可用，音视频将分别保存；下载完成后可在下载页用「浏览器合并」合成 MP4。
           </p>
@@ -273,7 +288,7 @@ export function QualitySelector({
         {selectedPartCount > 1 ? (
           <p className="text-xs text-muted-foreground">已选 {selectedPartCount} 个条目（分P/合集），批量任务统一使用当前资源选项{downloadVideo ? "、清晰度与编码" : ""}。</p>
         ) : null}
-        {!isLogin && needsMedia ? (
+        {!isLogin && needsMedia && features.subtitles ? (
           <p className="anim-fade-in rounded-md bg-muted/60 px-3 py-2 text-xs leading-relaxed text-muted-foreground">
             <Link href="/account" className="font-medium text-primary underline-offset-4 hover:underline">登录 B 站账号</Link>
             后可下载 1080P 及以上清晰度和 132K/192K 音频；Hi-Res 无损与杜比全景声需要大会员。

@@ -115,6 +115,11 @@ export function DownloadPanel({
   const qualityName =
     stream?.label || (qn !== null ? QUALITY_LABELS[qn] ?? String(qn) : "未知");
   const codecName = codec ? CODEC_NAMES[codec] : "未知";
+  const features = video.features;
+  const supportsAudio = features?.audio !== false;
+  const preview = video.preview;
+  const previewKind = preview?.kind ?? "iframe";
+  const previewUrl = preview?.url ?? playerUrl(video.bvid, previewPageNumber ?? pages[0]?.page ?? 1);
   // 音频质量：始终展示流实际选中的音轨；未知时回退「自动」。
   const audioQualityName = audioQuality?.label ?? "自动";
   const needsMedia = downloadVideo || saveAudio;
@@ -168,7 +173,9 @@ export function DownloadPanel({
       : audioTrackKind === "dolby"
         ? "M4A 音频（杜比全景声）"
         : "M4A 音频";
-  const videoFormat = !ffmpegAvailable
+  const videoFormat = stream?.audioEmbedded
+    ? "MP4 视频（含音轨）"
+    : !ffmpegAvailable
     ? "音视频分片（可浏览器合并）"
     : audioTrackKind !== "aac"
       ? "MKV 视频（含" + audioTrackName + "音轨" + (embedToMkv ? "，可内嵌字幕/弹幕" : "") + "）"
@@ -177,7 +184,7 @@ export function DownloadPanel({
         : "MP4 视频";
   const formatText = [
     downloadVideo && videoFormat,
-    saveAudio && audioFormat,
+    supportsAudio && saveAudio && audioFormat,
     saveSubtitles && "SRT 字幕",
     saveDanmaku && "XML / ASS 弹幕",
   ].filter(Boolean).join("；") || "未选择资源";
@@ -210,8 +217,8 @@ export function DownloadPanel({
           <SummaryRow label="保存位置" value={saveLocation} index={2} />
           {embeddedResources.length > 0 ? <SummaryRow label="视频内嵌" value={embeddedResources.join("、")} index={3} /> : null}
           {downloadVideo ? <SummaryRow label="清晰度" value={qualityName} index={4} /> : null}
-          {downloadVideo ? <SummaryRow label="编码" value={codecName} index={5} /> : null}
-          {needsMedia ? <SummaryRow label="音频质量" value={audioQualityName} index={6} /> : null}
+          {downloadVideo && !stream?.audioEmbedded ? <SummaryRow label="编码" value={codecName} index={5} /> : null}
+          {needsMedia && supportsAudio ? <SummaryRow label="音频质量" value={audioQualityName} index={6} /> : null}
           <SummaryRow label="格式" value={formatText} index={7} />
           <SummaryRow
             label={needsMedia && (saveSubtitles || saveDanmaku) ? "预计媒体大小" : selectedCount > 1 ? "预计总大小" : "预计大小"}
@@ -241,16 +248,31 @@ export function DownloadPanel({
           <DialogContent className="max-w-3xl gap-0 overflow-hidden p-0">
             <DialogHeader className="border-b px-4 py-3">
               <DialogTitle>在线预览</DialogTitle>
-              <DialogDescription>使用 B 站官方播放器预览当前分P，清晰度以播放器自动选择为准。</DialogDescription>
+              <DialogDescription>
+                {previewKind === "video"
+                  ? "直接预览作品原始视频流，清晰度以来源提供为准。"
+                  : "使用 B 站官方播放器预览当前分P，清晰度以播放器自动选择为准。"}
+              </DialogDescription>
             </DialogHeader>
-            <iframe
-              key={previewPage}
-              title="B站官方播放器"
-              src={playerUrl(video.bvid, previewPage)}
-              className="aspect-video w-full bg-black"
-              allow="autoplay; fullscreen; picture-in-picture"
-              allowFullScreen
-            />
+            {previewKind === "video" ? (
+              <video
+                key={previewUrl}
+                src={previewUrl}
+                className="aspect-video w-full bg-black"
+                controls
+                autoPlay
+                playsInline
+              />
+            ) : (
+              <iframe
+                key={previewPage}
+                title="B站官方播放器"
+                src={previewUrl}
+                className="aspect-video w-full bg-black"
+                allow="autoplay; fullscreen; picture-in-picture"
+                allowFullScreen
+              />
+            )}
           </DialogContent>
         </Dialog>
       </CardContent>

@@ -8,6 +8,7 @@ export const INPUT_TYPE_LABELS: Record<InputType, string> = {
   ep: "番剧 EP",
   ss: "番剧 Season",
   url: "链接",
+  douyin: "抖音链接",
 };
 
 const BV_PATTERN = /BV[0-9A-Za-z]{10}/i;
