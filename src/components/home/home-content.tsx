@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Link2 } from "lucide-react";
 import { EmptyState } from "@/components/shared/empty-state";
@@ -17,6 +17,9 @@ import { QualitySelector } from "./quality-selector";
 import { RecentTasks } from "./recent-tasks";
 import { VideoCard } from "./video-card";
 import { VideoDetailCard } from "./video-detail-card";
+import { DouyinImagePostPanel } from "./douyin-image-post-panel";
+import { YoutubeResultPanel } from "./youtube-result-panel";
+import { extractYoutubeVideoId } from "@/lib/link-input";
 
 function ParseResultSkeleton() {
   return (
@@ -37,6 +40,7 @@ export function HomeContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const autoParseRef = useRef<string | null>(null);
+  const [youtubeId, setYoutubeId] = useState<string | null>(null);
   const {
     input,
     setInput,
@@ -88,6 +92,18 @@ export function HomeContent() {
   // 系统信息加载中先允许选择，避免误禁用；加载完成后按 ffmpeg 实际可用性判断
   const ffmpegAvailable = systemInfo ? systemInfo.ffmpeg.available : true;
 
+  const handleParse = useCallback((value?: string) => {
+    const text = (value ?? input).trim();
+    const videoId = extractYoutubeVideoId(text);
+    if (videoId) {
+      setYoutubeId(videoId);
+      setInput(text);
+      return;
+    }
+    setYoutubeId(null);
+    void parse(value);
+  }, [input, parse, setInput]);
+
   const queryInput = searchParams.get("input");
 
   useEffect(() => {
@@ -95,8 +111,8 @@ export function HomeContent() {
     const value = queryInput.trim();
     if (!value || autoParseRef.current === value) return;
     autoParseRef.current = value;
-    void parse(value);
-  }, [queryInput, parse]);
+    handleParse(value);
+  }, [queryInput, handleParse]);
 
   // 桌面版：接收主进程转发来的协议链接 / 剪贴板链接，自动填入并解析
   useEffect(() => {
@@ -105,11 +121,11 @@ export function HomeContent() {
       if (!detail) return;
       autoParseRef.current = detail;
       setInput(detail);
-      void parse(detail);
+      handleParse(detail);
     }
     window.addEventListener("bilidown:parse-link", handleParseLink);
     return () => window.removeEventListener("bilidown:parse-link", handleParseLink);
-  }, [parse, setInput]);
+  }, [handleParse, setInput]);
 
   const collectionEpisodeCount = collection
     ? collection.sections.reduce((count, section) => count + section.episodes.length, 0)
@@ -121,6 +137,9 @@ export function HomeContent() {
   const showParts = video ? video.pages.length > 1 : false;
   // 单P / 无列表可展示时，用视频详情卡（完整简介、数据、视频参数）填满左栏底部空白。
   const showDetails = !showCollection && !showParts;
+  const isDouyinImagePost = Boolean(
+    video?.source === "douyin" && video.features?.video === false && video.images?.length,
+  );
 
   async function handleDownload() {
     const tasks = await createDownloads();
@@ -131,25 +150,32 @@ export function HomeContent() {
     <div className="mx-auto max-w-6xl space-y-6 p-4 sm:p-6">
       <PageHeader
         title="解析下载"
-        description="支持 B 站视频解析下载与抖音分享链接解析下载。"
+        description="支持 B 站、抖音、TikTok 与 YouTube 视频解析下载。"
       />
 
       <ParseInput
         value={input}
         loading={parsing}
         onChange={setInput}
-        onParse={() => {
-          void parse();
-        }}
+        onParse={() => handleParse()}
       />
 
-      {parsing && !video ? (
+      {youtubeId ? (
+        <YoutubeResultPanel key={youtubeId} videoId={youtubeId} />
+      ) : parsing && !video ? (
         <ParseResultSkeleton />
       ) : video ? (
-        <div className="anim-fade-up grid gap-6 lg:grid-cols-[minmax(0,1.9fr)_minmax(0,1fr)]">
-          {/* 左栏用 flex 纵向排列：视频卡固定高度，列表卡（或单P时的详情卡）在 lg 下拉满
-              剩余高度，避免右栏（下载选项 + 开始下载）更高时左下方留出大片空白。 */}
-          <div className="anim-fade-up flex min-w-0 flex-col gap-6" style={{ animationDelay: "60ms" }}>
+        <div
+          className={`anim-fade-up grid gap-6 ${
+            isDouyinImagePost ? "lg:grid-cols-1" : "lg:grid-cols-[minmax(0,1.9fr)_minmax(0,1fr)]"
+          }`}
+        >
+          {isDouyinImagePost ? (
+            <div className="anim-fade-up min-w-0" style={{ animationDelay: "60ms" }}>
+              <DouyinImagePostPanel video={video} />
+            </div>
+          ) : (
+            <div className="anim-fade-up flex min-w-0 flex-col gap-6" style={{ animationDelay: "60ms" }}>
             <div className="shrink-0">
               <VideoCard
                 video={video}
@@ -185,7 +211,9 @@ export function HomeContent() {
               <VideoDetailCard fill video={video} page={selectedPage} isLogin={isLogin} />
             ) : null}
           </div>
-          <div className="anim-fade-up min-w-0 space-y-6" style={{ animationDelay: "150ms" }}>
+          )}
+          {!isDouyinImagePost ? (
+            <div className="anim-fade-up min-w-0 space-y-6" style={{ animationDelay: "150ms" }}>
             <QualitySelector
               qualities={qualityChoices}
               codecChoices={codecChoices}
@@ -241,13 +269,14 @@ export function HomeContent() {
                 void handleDownload();
               }}
             />
-          </div>
+            </div>
+          ) : null}
         </div>
       ) : (
         <EmptyState
           icon={Link2}
           title="等待解析视频"
-          description="支持 B 站 BV/av、番剧链接和抖音分享链接。"
+          description="支持哔哩哔哩、抖音、TikTok 与 YouTube 视频链接或分享文案。"
         />
       )}
 

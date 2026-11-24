@@ -1,7 +1,7 @@
 "use client";
 
 import type { LucideIcon } from "lucide-react";
-import { ExternalLink, MessageSquare, Play, Star, ThumbsUp } from "lucide-react";
+import { ExternalLink, MessageSquare, Play, Share2, Star, ThumbsUp } from "lucide-react";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -18,6 +18,7 @@ const INPUT_TYPE_LABELS: Record<InputType, string> = {
   ss: "番剧 SS",
   url: "视频链接",
   douyin: "抖音链接",
+  tiktok: "TikTok 链接",
 };
 
 interface StatItemProps {
@@ -77,7 +78,11 @@ export function VideoCard({ video, parsed, selectedPages, selectedEpisodesCount 
   const externalUrl =
     parsed?.type === "ep" && parsed.epId
       ? "https://www.bilibili.com/bangumi/play/ep" + String(parsed.epId)
-      : video.redirectUrl || "https://www.bilibili.com/video/" + video.bvid;
+      : video.redirectUrl || (video.source === "tiktok"
+        ? "https://www.tiktok.com/video/" + video.bvid
+        : video.source === "douyin"
+          ? "https://www.douyin.com/video/" + video.bvid
+          : "https://www.bilibili.com/video/" + video.bvid);
   const ownerUrl = video.owner.url ?? "https://space.bilibili.com/" + String(video.owner.mid);
 
   return (
@@ -133,10 +138,21 @@ export function VideoCard({ video, parsed, selectedPages, selectedEpisodesCount 
           </div>
 
           <div className="grid grid-cols-2 gap-2">
-            <StatItem icon={Play} label="播放" value={video.stat.view} index={0} />
-            <StatItem icon={ThumbsUp} label="点赞" value={video.stat.like} index={1} />
-            <StatItem icon={Star} label="收藏" value={video.stat.favorite} index={2} />
-            <StatItem icon={MessageSquare} label="弹幕" value={video.stat.danmaku} index={3} />
+            {video.source === "douyin" || video.source === "tiktok" ? (
+              <>
+                <StatItem icon={ThumbsUp} label="点赞" value={video.stat.like} index={0} />
+                <StatItem icon={MessageSquare} label="评论" value={video.stat.reply} index={1} />
+                <StatItem icon={Star} label="收藏" value={video.stat.favorite} index={2} />
+                <StatItem icon={Share2} label="分享" value={video.stat.share} index={3} />
+              </>
+            ) : (
+              <>
+                <StatItem icon={Play} label="播放" value={video.stat.view} index={0} />
+                <StatItem icon={ThumbsUp} label="点赞" value={video.stat.like} index={1} />
+                <StatItem icon={Star} label="收藏" value={video.stat.favorite} index={2} />
+                <StatItem icon={MessageSquare} label="弹幕" value={video.stat.danmaku} index={3} />
+              </>
+            )}
           </div>
 
           <p className="line-clamp-3 text-sm text-muted-foreground">{desc || "暂无简介"}</p>

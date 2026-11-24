@@ -1,4 +1,4 @@
-import { extractShareInput } from "@/lib/link-input";
+import { extractShareInput, extractTikTokUrl } from "@/lib/link-input";
 import type { InputType, ParsedInput } from "@/lib/types";
 
 export const INPUT_TYPE_LABELS: Record<InputType, string> = {
@@ -9,6 +9,7 @@ export const INPUT_TYPE_LABELS: Record<InputType, string> = {
   ss: "番剧 Season",
   url: "链接",
   douyin: "抖音链接",
+  tiktok: "TikTok 链接",
 };
 
 const BV_PATTERN = /BV[0-9A-Za-z]{10}/i;
@@ -17,6 +18,10 @@ const BV_PATTERN = /BV[0-9A-Za-z]{10}/i;
 export function parseInputLocally(raw: string): ParsedInput | null {
   const input = extractShareInput(raw);
   if (!input) return null;
+
+  const tiktokUrl = extractTikTokUrl(input);
+  const tiktokId = tiktokUrl?.match(/\/video\/(\d{6,30})/)?.[1];
+  if (tiktokUrl) return { type: "tiktok", tiktokId, url: tiktokUrl };
 
   const bv = input.match(BV_PATTERN);
   if (bv) return { type: "bvid", bvid: bv[0] };

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { api, getErrorMessage } from "@/lib/api-client";
 import { hasDownloadSelection } from "@/lib/download-selection";
-import { extractDouyinUrl } from "@/lib/link-input";
+import { extractDouyinUrl, extractTikTokUrl } from "@/lib/link-input";
 import { selectionKey } from "@/lib/selection";
 import type {
   AudioQualityOption,
@@ -235,7 +235,9 @@ export function useVideo(): UseVideoResult {
       try {
         // 取流逻辑按来源分派；其余前端逻辑只消费统一的 StreamsResponse。
         const response =
-          target.source === "douyin"
+          target.source === "tiktok"
+            ? await api.tiktok.streams(target.bvid)
+            : target.source === "douyin"
             ? await api.douyin.streams({
                 awemeId: target.bvid,
                 qn: options?.qn ?? undefined,
@@ -316,18 +318,20 @@ export function useVideo(): UseVideoResult {
     async (value?: string): Promise<VideoResponse | null> => {
       const text = (value ?? inputRef.current).trim();
       if (!text) {
-        toast.error("请先输入 BV 号、视频链接或抖音分享链接");
+        toast.error("请先输入 BV 号、视频链接、抖音或 TikTok 分享链接");
         return null;
       }
       parseSeq.current += 1;
       streamsSeq.current += 1;
       const seq = parseSeq.current;
 
-      const isDouyin = Boolean(extractDouyinUrl(text)) || /^\d{6,25}$/.test(text);
+      const tiktokUrl = extractTikTokUrl(text);
+      const isTikTok = Boolean(tiktokUrl);
+      const isDouyin = !isTikTok && (Boolean(extractDouyinUrl(text)) || /^\d{6,25}$/.test(text));
 
       setParsing(true);
       try {
-        const response = isDouyin ? await api.douyin.video(text) : await api.bili.video(text);
+        const response = isTikTok ? await api.tiktok.video(text) : isDouyin ? await api.douyin.video(text) : await api.bili.video(text);
         if (seq !== parseSeq.current) return null;
         const nextVideo = response.video;
         const collection = nextVideo.collection;
@@ -470,7 +474,7 @@ export function useVideo(): UseVideoResult {
   const selectCodec = useCallback(
     (codec: Codec) => {
       setSelectedCodec(codec);
-      if (video?.source !== "douyin" || !primaryPage || selectedQn === null) return;
+      if ((video?.source !== "douyin" && video?.source !== "tiktok") || !primaryPage || selectedQn === null) return;
       void loadStreams(video, primaryPage.cid, {
         qn: selectedQn,
         codec,
@@ -603,7 +607,9 @@ export function useVideo(): UseVideoResult {
           sourceUrl:
             video.source === "douyin"
               ? (video.redirectUrl ?? "https://www.douyin.com/video/" + video.bvid)
-              : "https://www.bilibili.com/video/" + video.bvid + (page.page > 1 ? "?p=" + String(page.page) : ""),
+              : video.source === "tiktok"
+                ? (video.redirectUrl ?? "https://www.tiktok.com/video/" + video.bvid)
+                : "https://www.bilibili.com/video/" + video.bvid + (page.page > 1 ? "?p=" + String(page.page) : ""),
         },
       });
     }

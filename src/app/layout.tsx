@@ -20,7 +20,7 @@ const geistMono = Geist_Mono({
 
 export const metadata: Metadata = {
   title: "bilidown · 多平台视频下载器",
-  description: "解析并下载多个平台的视频内容，支持哔哩哔哩与抖音，更多平台持续扩展。",
+  description: "解析并下载多个平台的视频内容，支持哔哩哔哩、抖音、TikTok 与 YouTube 视频内容。",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

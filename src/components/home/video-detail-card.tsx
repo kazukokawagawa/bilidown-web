@@ -3,6 +3,9 @@
 import type { LucideIcon } from "lucide-react";
 import {
   ChartColumn,
+  Check,
+  Copy,
+  Download,
   CircleCheck,
   Clock3,
   Coins,
@@ -24,6 +27,9 @@ import { FadeInImage, revealDelay } from "@/components/shared/motion";
 import { formatCount, formatDuration, formatUnixDate, stripHtml } from "@/lib/format";
 import type { VideoInfo, VideoPage } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+import { toast } from "sonner";
+import { useState } from "react";
 
 const COPYRIGHT_LABELS: Record<number, string> = {
   1: "自制",
@@ -77,16 +83,48 @@ interface VideoDetailCardProps {
  */
 export function VideoDetailCard({ fill, video, page, isLogin = false }: VideoDetailCardProps) {
   const desc = stripHtml(video.desc).trim();
+  const [copied, setCopied] = useState(false);
+
+  async function copyDescription() {
+    try {
+      await navigator.clipboard.writeText(desc);
+      setCopied(true);
+      toast.success("简介文案已复制");
+      window.setTimeout(() => setCopied(false), 1600);
+    } catch {
+      toast.error("复制失败，请检查浏览器剪贴板权限");
+    }
+  }
+
+  function downloadMedia(url: string, filename: string) {
+    const params = new URLSearchParams({ url, filename });
+    const link = document.createElement("a");
+    link.href = "/api/douyin/media?" + params.toString();
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  }
   const pageLabel = page ? "P" + String(page.page) + (page.title ? " · " + page.title : "") : "当前分P";
 
+  const platformStats: StatItem[] = (video.source === "douyin" || video.source === "tiktok")
+    ? [
+        { label: "点赞", value: formatCount(video.stat.like), icon: ThumbsUp },
+        { label: "评论", value: formatCount(video.stat.reply), icon: MessageSquare },
+        { label: "收藏", value: formatCount(video.stat.favorite), icon: Star },
+        { label: "分享", value: formatCount(video.stat.share), icon: Share2 },
+      ]
+    : [
+        { label: "播放", value: formatCount(video.stat.view), icon: Play },
+        { label: "点赞", value: formatCount(video.stat.like), icon: ThumbsUp },
+        { label: "投币", value: formatCount(video.stat.coin), icon: Coins },
+        { label: "收藏", value: formatCount(video.stat.favorite), icon: Star },
+        { label: "评论", value: formatCount(video.stat.reply), icon: MessageSquare },
+        { label: "分享", value: formatCount(video.stat.share), icon: Share2 },
+        { label: "弹幕", value: formatCount(video.stat.danmaku), icon: MessagesSquare },
+      ];
   const stats: StatItem[] = [
-    { label: "播放", value: formatCount(video.stat.view), icon: Play },
-    { label: "点赞", value: formatCount(video.stat.like), icon: ThumbsUp },
-    { label: "投币", value: formatCount(video.stat.coin), icon: Coins },
-    { label: "收藏", value: formatCount(video.stat.favorite), icon: Star },
-    { label: "评论", value: formatCount(video.stat.reply), icon: MessageSquare },
-    { label: "分享", value: formatCount(video.stat.share), icon: Share2 },
-    { label: "弹幕", value: formatCount(video.stat.danmaku), icon: MessagesSquare },
+    ...platformStats,
     { label: "时长", value: formatDuration(video.duration), icon: Clock3 },
   ];
 
@@ -116,7 +154,7 @@ export function VideoDetailCard({ fill, video, page, isLogin = false }: VideoDet
       : "已按当前分P取流，可在左侧切换要下载的分P。",
     isImagePost
       ? "该作品是图集，暂不支持批量下载，可在上方预览原图。"
-      : video.source === "douyin"
+      : (video.source === "douyin" || video.source === "tiktok")
         ? "抖音作品为无水印单文件 MP4，创建任务后可在「下载」页查看进度。"
         : isLogin
           ? "清晰度与编码已按当前账号权限获取，可在右侧自由切换。"
@@ -152,9 +190,17 @@ export function VideoDetailCard({ fill, video, page, isLogin = false }: VideoDet
               <TextAlignStart className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
               视频简介
             </h3>
-            <p className="rounded-lg border bg-muted/30 p-3 text-sm leading-relaxed whitespace-pre-line break-words text-muted-foreground">
-              {desc || "这个视频没有写简介哦！"}
-            </p>
+            <div className="space-y-2">
+              <p className="rounded-lg border bg-muted/30 p-3 text-sm leading-relaxed whitespace-pre-line break-words text-muted-foreground select-text">
+                {desc || "这个视频没有写简介哦！"}
+              </p>
+              {(video.source === "douyin" || video.source === "tiktok") ? (
+                <Button type="button" size="sm" variant="outline" onClick={copyDescription} disabled={!desc}>
+                  {copied ? <Check className="mr-1.5 h-4 w-4" /> : <Copy className="mr-1.5 h-4 w-4" />}
+                  {copied ? "已复制" : "复制简介文案"}
+                </Button>
+              ) : null}
+            </div>
           </section>
 
           <section className="space-y-2">
@@ -222,25 +268,40 @@ export function VideoDetailCard({ fill, video, page, isLogin = false }: VideoDet
                 <FileText className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
                 图集（{video.images.length} 张）
               </h3>
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
                 {video.images.map((image, index) => (
-                  <a
-                    key={image}
-                    href={image}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="anim-fade-up block overflow-hidden rounded-md border bg-muted"
-                    style={revealDelay(index, 25, 10)}
-                    title="打开原图"
-                  >
-                    <FadeInImage
-                      src={image}
-                      alt={"图集图片 " + String(index + 1)}
-                      referrerPolicy="no-referrer"
-                      loading="lazy"
-                      className="aspect-square w-full object-cover transition-transform duration-300 hover:scale-105"
-                    />
-                  </a>
+                  <div key={image.url + String(index)} className="min-w-0 overflow-hidden rounded-lg border bg-muted/20">
+                    <a href={image.url} target="_blank" rel="noopener noreferrer" title="打开原图">
+                      <FadeInImage
+                        src={image.url}
+                        alt={"图集图片 " + String(index + 1)}
+                        referrerPolicy="no-referrer"
+                        loading="lazy"
+                        className="aspect-square w-full object-cover transition-transform duration-300 hover:scale-105"
+                      />
+                    </a>
+                    <div className="flex items-center justify-between gap-1 p-2">
+                      <span className="text-xs text-muted-foreground">第 {index + 1} 张{image.liveVideoUrl ? " · 实况" : ""}</span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-8 px-2 text-xs"
+                        onClick={() => {
+                          const base = "douyin-" + video.bvid + "-" + String(index + 1);
+                          if (image.liveVideoUrl) {
+                            downloadMedia(image.liveVideoUrl, base + ".mp4");
+                          } else {
+                            const ext = new URL(image.url).pathname.match(/\.(jpe?g|png|webp|heic)$/i)?.[1] ?? "jpg";
+                            downloadMedia(image.url, base + "." + ext);
+                          }
+                        }}
+                      >
+                        <Download className="mr-1 h-3.5 w-3.5" />
+                        {image.liveVideoUrl ? "下载实况 MP4" : "下载图片"}
+                      </Button>
+                    </div>
+                  </div>
                 ))}
               </div>
             </section>

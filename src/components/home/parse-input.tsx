@@ -54,7 +54,7 @@ export function ParseInput({ value, loading, onChange, onParse }: ParseInputProp
           解析视频
         </CardTitle>
         <CardDescription>
-          目前支持哔哩哔哩与抖音，更多平台将持续扩展
+          支持哔哩哔哩、抖音、TikTok 与 YouTube
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
@@ -62,7 +62,7 @@ export function ParseInput({ value, loading, onChange, onParse }: ParseInputProp
           <Input
             value={value}
             onChange={(event) => onChange(event.target.value)}
-            placeholder="粘贴哔哩哔哩或抖音视频链接 / 分享文案"
+            placeholder="粘贴哔哩哔哩、抖音、TikTok 或 YouTube 视频链接 / 分享文案"
             aria-label="视频链接、分享文案或编号"
             autoComplete="off"
             spellCheck={false}

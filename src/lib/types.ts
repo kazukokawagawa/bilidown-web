@@ -5,10 +5,10 @@
 
 /* ------------------------------------------------------------------ Bilibili */
 
-export type InputType = "bvid" | "av" | "b23" | "ep" | "ss" | "url" | "douyin";
+export type InputType = "bvid" | "av" | "b23" | "ep" | "ss" | "url" | "douyin" | "tiktok";
 
 /** 视频来源平台；缺省视为 B 站（兼容旧任务与旧快照）。 */
-export type VideoSource = "bilibili" | "douyin";
+export type VideoSource = "bilibili" | "douyin" | "tiktok";
 
 export interface ParsedInput {
   type: InputType;
@@ -18,6 +18,8 @@ export interface ParsedInput {
   seasonId?: number;
   /** 抖音作品 id（aweme_id） */
   awemeId?: string;
+  /** TikTok 视频 ID */
+  tiktokId?: string;
   url?: string;
 }
 
@@ -99,6 +101,15 @@ export interface VideoCollection {
   source?: "ugc" | "pgc";
 }
 
+export interface DouyinImage {
+  /** 适合网页预览的地址。 */
+  url: string;
+  /** 抖音提供的原图/下载地址，可能与预览图不同。 */
+  downloadUrl?: string;
+  /** 抖音实况图对应的动态片段；仅服务端确实解析到时提供。 */
+  liveVideoUrl?: string;
+}
+
 export interface VideoInfo {
   /** 来源平台；缺省为 bilibili */
   source?: VideoSource;
@@ -132,8 +143,8 @@ export interface VideoInfo {
   features?: VideoFeatures;
   /** 在线预览配置；缺省使用 B 站官方播放器（按 bvid/page 构造） */
   preview?: VideoPreview;
-  /** 图片作品（抖音图集）的图片地址列表 */
-  images?: string[];
+  /** 图片作品（抖音图集）的图片与可选实况视频地址。 */
+  images?: DouyinImage[];
 }
 
 export type Codec = "avc" | "hevc" | "av1";
@@ -419,10 +430,18 @@ export interface BrowserFfmpegInfo {
   coreBytes: number | null;
 }
 
+export interface YtDlpInfo {
+  available: boolean;
+  version?: string;
+  path?: string;
+}
+
 export interface SystemInfo {
   version: string;
   platform: string;
   ffmpeg: FfmpegInfo;
+  /** YouTube downloader dependency availability on the server/desktop host. */
+  ytDlp: YtDlpInfo;
   /** 浏览器端 ffmpeg.wasm 资源状态（用于“无服务端 ffmpeg 时浏览器合并”能力） */
   browserFfmpeg: BrowserFfmpegInfo;
   downloadDir: string;

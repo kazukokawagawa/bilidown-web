@@ -19,9 +19,10 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const CODECS: readonly Codec[] = ["avc", "hevc", "av1"];
-const SOURCES: readonly VideoSource[] = ["bilibili", "douyin"];
+const SOURCES: readonly VideoSource[] = ["bilibili", "douyin", "tiktok"];
 const BVID_PATTERN = /^BV[0-9A-Za-z]{10}$/;
 const AWEME_ID_PATTERN = /^\d{6,25}$/;
+const TIKTOK_ID_PATTERN = /^\d{6,30}$/;
 
 /** GET /api/tasks — 任务列表（createdAt 倒序）。 */
 export async function GET() {
@@ -42,21 +43,23 @@ export async function POST(request: Request) {
     const bvid = requireString(body, "bvid", "缺少作品编号", 32);
     const source = optionalEnum(body, "source", SOURCES, "bilibili");
     const isDouyin = source === "douyin";
-    if (isDouyin) {
-      if (!AWEME_ID_PATTERN.test(bvid)) throw new HttpError("抖音作品 ID 格式不正确", 400, "INVALID_BVID");
+    const isTikTok = source === "tiktok";
+    if (isDouyin || isTikTok) {
+      if (!(isDouyin ? AWEME_ID_PATTERN : TIKTOK_ID_PATTERN).test(bvid)) throw new HttpError((isDouyin ? "抖音" : "TikTok") + "作品 ID 格式不正确", 400, "INVALID_BVID");
     } else if (!BVID_PATTERN.test(bvid)) {
       throw new HttpError("bvid 格式不正确", 400, "INVALID_BVID");
     }
     // 抖音为单文件 MP4；纯音频任务由 worker 从嵌入音轨提取。
-    const cid = isDouyin ? 0 : requireInteger(body, "cid", "缺少 cid", 1);
-    const aid = isDouyin ? 0 : optionalInteger(body, "aid", 0, 0);
-    const page = isDouyin ? 1 : optionalInteger(body, "page", 1, 1);
-    const qn = isDouyin
+    const isExternalVideo = isDouyin || isTikTok;
+    const cid = isExternalVideo ? 0 : requireInteger(body, "cid", "缺少 cid", 1);
+    const aid = isExternalVideo ? 0 : optionalInteger(body, "aid", 0, 0);
+    const page = isExternalVideo ? 1 : optionalInteger(body, "page", 1, 1);
+    const qn = isExternalVideo
       ? optionalInteger(body, "qn", 0, 0, 100000)
       : optionalInteger(body, "qn", settings.defaultQn, 1);
     const codec = optionalEnum(body, "codec", CODECS, settings.preferCodec);
     // 音频质量 id：0/缺省 = 自动（服务端下载时按权限选择最佳音轨）
-    const audioQualityId = isDouyin ? 0 : optionalInteger(body, "audioQualityId", 0, 0, 100000);
+    const audioQualityId = isExternalVideo ? 0 : optionalInteger(body, "audioQualityId", 0, 0, 100000);
     const title = requireString(body, "title", "缺少 title", 500);
     const partTitle = optionalString(body, "partTitle", title, 500) ?? title;
     const cover = optionalString(body, "cover", "", 2000) ?? "";
@@ -65,10 +68,10 @@ export async function POST(request: Request) {
     const audioOnly = optionalBoolean(body, "audioOnly", false);
     const downloadVideo = optionalBoolean(body, "downloadVideo", !audioOnly);
     const saveAudio = optionalBoolean(body, "saveAudio", audioOnly);
-    const saveSubtitles = isDouyin ? false : optionalBoolean(body, "saveSubtitles", false);
-    const embedSubtitles = isDouyin ? false : optionalBoolean(body, "embedSubtitles", settings.embedSubtitles);
-    const embedDanmaku = isDouyin ? false : optionalBoolean(body, "embedDanmaku", settings.embedDanmaku);
-    const saveDanmaku = isDouyin ? false : optionalBoolean(body, "saveDanmaku", settings.saveDanmaku);
+    const saveSubtitles = isExternalVideo ? false : optionalBoolean(body, "saveSubtitles", false);
+    const embedSubtitles = isExternalVideo ? false : optionalBoolean(body, "embedSubtitles", settings.embedSubtitles);
+    const embedDanmaku = isExternalVideo ? false : optionalBoolean(body, "embedDanmaku", settings.embedDanmaku);
+    const saveDanmaku = isExternalVideo ? false : optionalBoolean(body, "saveDanmaku", settings.saveDanmaku);
     const listTitle = optionalString(body, "listTitle", undefined, 300) ?? null;
     const listIndex =
       body.listIndex === undefined || body.listIndex === null
@@ -78,7 +81,7 @@ export async function POST(request: Request) {
       optionalString(
         body,
         "sourceUrl",
-        (isDouyin ? "https://www.douyin.com/video/" : "https://www.bilibili.com/video/") + bvid,
+        (isDouyin ? "https://www.douyin.com/video/" : isTikTok ? "https://www.tiktok.com/video/" : "https://www.bilibili.com/video/") + bvid,
         2000,
       ) ?? "";
 

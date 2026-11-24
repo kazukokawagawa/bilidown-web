@@ -81,10 +81,11 @@ export function normalizeTask(raw: unknown): DownloadTask | null {
   const id = typeof raw.id === "string" && raw.id.trim() ? raw.id.trim() : "";
   const bvid = typeof raw.bvid === "string" && raw.bvid.trim() ? raw.bvid.trim() : "";
   // 抖音任务没有分P与弹幕 cid（为 0），不能按 B 站规则要求 cid > 0。
-  const source: VideoSource = raw.source === "douyin" ? "douyin" : "bilibili";
+  const source: VideoSource = raw.source === "douyin" ? "douyin" : raw.source === "tiktok" ? "tiktok" : "bilibili";
   const isDouyin = source === "douyin";
+  const isTikTok = source === "tiktok";
   const cid = Math.max(0, Math.trunc(num(raw.cid, 0)));
-  if (!id || !bvid || (!isDouyin && cid <= 0)) return null;
+  if (!id || !bvid || (!isDouyin && !isTikTok && cid <= 0)) return null;
 
   const codec = VALID_CODECS.includes(raw.codec as Codec) ? (raw.codec as Codec) : "avc";
   const status = VALID_STATUSES.includes(raw.status as TaskStatus) ? (raw.status as TaskStatus) : "error";
@@ -135,7 +136,7 @@ export function normalizeTask(raw: unknown): DownloadTask | null {
     finishedAt: nullableNum(raw.finishedAt),
     sourceUrl: str(
       raw.sourceUrl,
-      isDouyin ? "https://www.douyin.com/video/" + bvid : "https://www.bilibili.com/video/" + bvid,
+      isDouyin ? "https://www.douyin.com/video/" + bvid : isTikTok ? "https://www.tiktok.com/video/" + bvid : "https://www.bilibili.com/video/" + bvid,
     ),
     ...selection,
     audioOnly: !selection.downloadVideo && selection.saveAudio,

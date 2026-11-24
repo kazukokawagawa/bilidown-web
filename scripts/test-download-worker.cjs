@@ -161,6 +161,7 @@ test("composable download worker", async (t) => {
     const result = await execute();
     assert.equal(result.status, "completed");
     assert.equal(result.format, "mp4");
+    assert.equal(result.fileName, "7587867698244144419.mp4");
     assert.deepEqual(calls.douyinStreamRequest, {
       awemeId: "7587867698244144419", qn: 2160, codec: "hevc", audioOnly: false,
     });
@@ -177,7 +178,7 @@ test("composable download worker", async (t) => {
     const result = await execute();
     assert.equal(result.status, "completed");
     assert.equal(result.format, "m4a");
-    assert.match(result.fileName, /\.m4a$/);
+    assert.equal(result.fileName, "7587867698244144419.m4a");
     assert.equal(await fsp.readFile(result.filePath, "utf8"), "extracted-audio");
     assert.equal(calls.audioExtracts.length, 1);
     assert.deepEqual(calls.douyinStreamRequest, {

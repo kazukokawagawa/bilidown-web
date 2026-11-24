@@ -1,6 +1,7 @@
 import { APP_VERSION } from "@/lib/constants";
 import type { SystemInfo } from "@/lib/types";
 import { detectFfmpeg } from "@/server/ffmpeg";
+import { detectYtDlp } from "@/server/youtube/yt-dlp";
 import { detectBrowserFfmpeg } from "@/server/ffmpeg-assets";
 import { apiOk, errorToResponse } from "@/server/http";
 import { isDirWritable, resolveDownloadDir } from "@/server/paths";
@@ -14,14 +15,16 @@ export async function GET() {
   try {
     const settings = await getSettings();
     const downloadDir = resolveDownloadDir(settings.downloadDir);
-    const [ffmpeg, downloadDirWritable] = await Promise.all([
+    const [ffmpeg, ytDlp, downloadDirWritable] = await Promise.all([
       detectFfmpeg(settings.ffmpegPath),
+      detectYtDlp(process.env.YT_DLP_PATH),
       isDirWritable(downloadDir),
     ]);
     const info: SystemInfo = {
       version: APP_VERSION,
       platform: process.platform,
       ffmpeg,
+      ytDlp,
       browserFfmpeg: detectBrowserFfmpeg(),
       downloadDir,
       downloadDirWritable,

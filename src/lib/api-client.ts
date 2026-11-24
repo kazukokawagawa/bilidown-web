@@ -121,6 +121,10 @@ export const api = {
         }),
       ),
   },
+  tiktok: {
+    video: (input: string) => request<VideoResponse>("/api/tiktok/video" + qs({ input })),
+    streams: (videoId: string) => request<StreamsResponse>("/api/tiktok/streams" + qs({ videoId })),
+  },
   tasks: {
     list: () => request<TasksResponse>("/api/tasks"),
     create: (input: CreateTaskInput) =>

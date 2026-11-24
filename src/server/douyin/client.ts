@@ -249,7 +249,16 @@ interface DouyinItem {
     height?: number;
     ratio?: string;
   };
-  images?: Array<{ url_list?: unknown }>;
+  aweme_type?: number;
+  images?: Array<{
+    url_list?: unknown;
+    download_url_list?: unknown;
+    video?: { play_addr?: { url_list?: unknown }; download_addr?: { url_list?: unknown } };
+    live_photo_video?: { play_addr?: { url_list?: unknown }; download_addr?: { url_list?: unknown } };
+    live_photo_url_list?: unknown;
+    video_url_list?: unknown;
+    is_live_photo?: boolean;
+  }>;
   text_extra?: Array<{ hashtag_name?: string }>;
   statistics?: {
     play_count?: number | string;
@@ -458,9 +467,21 @@ function douyinBitrates(item: DouyinItem) {
   return Array.from(bestByKey.values()).sort((left, right) => right.qn - left.qn);
 }
 
-function mapImages(item: DouyinItem): string[] {
+function mapImages(item: DouyinItem): NonNullable<VideoInfo["images"]> {
   if (!Array.isArray(item.images)) return [];
-  return item.images.map((image) => firstImageUrl(image)).filter(Boolean);
+  return item.images.flatMap((image) => {
+    const url = firstImageUrl(image);
+    if (!url) return [];
+    const downloadUrl = firstImageUrl({ url_list: image.download_url_list });
+    const liveVideoUrl =
+      firstImageUrl(image.live_photo_video?.download_addr) ||
+      firstImageUrl(image.live_photo_video?.play_addr) ||
+      firstImageUrl(image.video?.download_addr) ||
+      firstImageUrl(image.video?.play_addr) ||
+      firstImageUrl({ url_list: image.live_photo_url_list }) ||
+      firstImageUrl({ url_list: image.video_url_list });
+    return [{ url, ...(downloadUrl ? { downloadUrl } : {}), ...(liveVideoUrl ? { liveVideoUrl } : {}) }];
+  });
 }
 
 function mapTags(item: DouyinItem): string[] {
@@ -480,7 +501,11 @@ export function mapDouyinItem(item: DouyinItem, awemeId: string): VideoInfo {
     .replace(/\s+/g, " ")
     .trim();
   const durationSeconds = Math.max(0, Math.round(numOr(item.video?.duration, 0) / 1000));
-  const cover = firstImageUrl(item.video?.origin_cover) || firstImageUrl(item.video?.cover);
+  const images = mapImages(item);
+  // aweme_type=2 是抖音图文/图集；它的 video.play_addr 有时只是占位播放地址，不能按视频卡解析。
+  const isImagePost = item.aweme_type === 2 || (images.length > 0 && durationSeconds === 0 && !item.video?.bit_rate?.length);
+  const hasVideo = Boolean(playUri) && !isImagePost;
+  const cover = firstImageUrl(item.video?.origin_cover) || firstImageUrl(item.video?.cover) || images[0]?.url || "";
   const page: VideoPage = { cid: 0, page: 1, title, duration: durationSeconds };
   const statistics = item.statistics ?? {};
   const author = item.author ?? {};
@@ -503,29 +528,29 @@ export function mapDouyinItem(item: DouyinItem, awemeId: string): VideoInfo {
       url: author.sec_uid ? "https://www.douyin.com/user/" + author.sec_uid : undefined,
     },
     stat: {
-      view: firstCount(statistics.play_count, item.play_count),
-      danmaku: firstCount(statistics.danmaku_count, item.danmaku_count),
+      view: 0,
+      danmaku: 0,
       reply: firstCount(statistics.comment_count),
       favorite: firstCount(statistics.collect_count),
       coin: 0,
       share: firstCount(statistics.share_count),
       like: firstCount(statistics.digg_count),
     },
-    pages: playUri ? [page] : [],
+    pages: hasVideo ? [page] : [],
     videos: 1,
     redirectUrl: "https://www.douyin.com/video/" + awemeId,
     collection: null,
     tags: mapTags(item),
-    images: mapImages(item),
+    images,
     features: {
-      video: Boolean(playUri),
-      audio: Boolean(playUri),
+      video: hasVideo,
+      audio: hasVideo,
       audioQuality: false,
       audioRequiresFfmpeg: true,
       subtitles: false,
       danmaku: false,
     },
-    preview: playUri ? { kind: "video", url: buildPlayUrl(playUri, bestRatio(item)) } : undefined,
+    preview: hasVideo ? { kind: "video", url: buildPlayUrl(playUri, bestRatio(item)) } : undefined,
   };
 }
 

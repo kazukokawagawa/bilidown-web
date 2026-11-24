@@ -25,6 +25,9 @@ const DOUYIN_HOSTS = new Set([
   "iesdouyin.com",
   "www.iesdouyin.com",
 ]);
+const TIKTOK_HOSTS = new Set(["tiktok.com", "www.tiktok.com", "vm.tiktok.com", "vt.tiktok.com"]);
+const YOUTUBE_HOSTS = new Set(["youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be", "www.youtu.be"]);
+const YOUTUBE_ID = /^[A-Za-z0-9_-]{11}$/;
 
 /** 裁掉 URL 末尾的中文、全角标点与包裹用的右括号。 */
 function trimUrlTail(value: string): string {
@@ -81,6 +84,43 @@ export function extractDouyinUrl(input: string | null | undefined): string | nul
   const host = url.hostname.toLowerCase().replace(/\.$/, "");
   if (!DOUYIN_HOSTS.has(host) || url.pathname === "/") return null;
 
+  url.protocol = "https:";
+  url.hostname = host;
+  url.hash = "";
+  return url.toString();
+}
+
+
+/** Extract a YouTube video id from a direct/share URL without resolving redirects. */
+export function extractYoutubeVideoId(input: string | null | undefined): string | null {
+  if (!input) return null;
+  const value = extractShareInput(input);
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return null;
+  }
+  if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password || url.port) return null;
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  if (!YOUTUBE_HOSTS.has(host)) return null;
+
+  const candidate = host.endsWith("youtu.be")
+    ? url.pathname.split("/").filter(Boolean)[0]
+    : url.searchParams.get("v") ?? url.pathname.match(/^\/(?:shorts|live|embed)\/([^/?#]+)/)?.[1] ?? null;
+  return candidate && YOUTUBE_ID.test(candidate) ? candidate : null;
+}
+
+/** Extract a TikTok public video URL without following redirects or fetching media. */
+export function extractTikTokUrl(input: string | null | undefined): string | null {
+  if (!input) return null;
+  const value = extractShareInput(input);
+  if (!value) return null;
+  let url: URL;
+  try { url = new URL(value); } catch { return null; }
+  if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password || url.port) return null;
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  if (!TIKTOK_HOSTS.has(host) || url.pathname === "/") return null;
   url.protocol = "https:";
   url.hostname = host;
   url.hash = "";

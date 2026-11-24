@@ -213,12 +213,14 @@ export function TaskRow({ task, busy, browserFfmpegAvailable, browserFfmpegBytes
     selection.downloadVideo ? CODEC_NAMES[task.codec] : null,
   ].filter((part): part is string => Boolean(part));
   const badges = taskBadges(task);
-  const idLabel = task.source === "douyin" ? "作品 ID" : "BV 号";
+  const idLabel = task.source === "douyin" ? "作品 ID" : task.source === "tiktok" ? "视频 ID" : "BV 号";
   const sourceUrl =
     task.sourceUrl ||
     (task.source === "douyin"
       ? "https://www.douyin.com/video/" + task.bvid
-      : "https://www.bilibili.com/video/" + task.bvid);
+      : task.source === "tiktok"
+        ? "https://www.tiktok.com/video/" + task.bvid
+        : "https://www.bilibili.com/video/" + task.bvid);
 
   async function handleReveal() {
     try {

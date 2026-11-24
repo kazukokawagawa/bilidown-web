@@ -1,6 +1,6 @@
 # bilidown-web
 
-把 Electron 桌面应用 **bilidown 1.2.6** 从 B 站视频下载器扩展为面向多平台的下载工具（当前支持哔哩哔哩与抖音），并迁移为 **Next.js + shadcn/ui** 网站，附带 **Electron 桌面版壳**：同一套代码既可用浏览器访问，也可打包成 Windows 桌面应用，直接使用本机下载目录、系统托盘、协议链接、通知与关机等本地能力。
+把 Electron 桌面应用 **bilidown 1.2.6** 从 B 站视频下载器扩展为面向多平台的下载工具（当前支持哔哩哔哩、抖音、TikTok 与 YouTube），并迁移为 **Next.js + shadcn/ui** 网站，附带 **Electron 桌面版壳**：同一套代码既可用浏览器访问，也可打包成 Windows 桌面应用，直接使用本机下载目录、系统托盘、协议链接、通知与关机等本地能力。
 
 原应用（Electron `app.asar`）先经过解包与可读化还原，再逆向出完整规格（`docs/original-spec.md`）→ 按规格重建本仓库（`docs/blueprint.md` 为迁移设计蓝图）。逆向过程产物未包含在仓库中，仓库只保留可运行源码与规格文档。
 
@@ -46,7 +46,7 @@ npm run build        # 生产构建
 npm run start        # 生产启动（standalone 启动器，默认 3000；可用 -- --port 3100 指定端口）
 ```
 
-启动后在浏览器打开对应地址即可。首页粘贴 B 站视频链接/BV/av 号/b23 短链/番剧 ep、ss 即可解析下载。
+启动后在浏览器打开对应地址即可。首页可粘贴 B 站、抖音、TikTok 或 YouTube 视频链接/分享文案解析；YouTube 下载需要在服务端安装 yt-dlp。
 
 ### 桌面版（Electron）
 
@@ -69,7 +69,7 @@ npm run electron:build
 
 | 路由 | 功能 |
 |---|---|
-| `/` 首页 | 解析任意输入（BV/av/链接/b23 短链/ep/ss/**抖音分享链接或作品 ID**，**可直接粘贴带中文标题的分享文案**）→ 展示视频信息、封面、UP主、统计、**分P列表、合集（ugc_season）与番剧 season 剧集列表（正片 + PV/预告等小节）** → 勾选分P/合集/剧集批量下载（**多选时下载面板按各条目时长汇总「预计总大小」**）、清晰度、编码（AVC/HEVC/AV1）、**音频质量（自动 / Hi-Res 无损 / 杜比全景声 / 192K / 132K / 64K）**、仅音频、**内嵌弹幕 / 单独保存弹幕文件** → 批量创建下载任务（列表下载按列表名建子文件夹）；官方 iframe 在线预览；**单P视频（无分P/合集列表）左栏展示完整详情卡：完整简介、全部数据、视频参数、B站标签与下载提示，卡片与右栏底部对齐不留空白**；最近任务 |
+| `/` 首页 | 解析任意输入（BV/av/链接/b23 短链/ep/ss/**抖音分享链接或作品 ID**/**YouTube watch、youtu.be、Shorts 链接**，**可直接粘贴带中文标题的分享文案**）→ 展示视频信息、封面、UP主、统计、**分P列表、合集（ugc_season）与番剧 season 剧集列表（正片 + PV/预告等小节）** → 勾选分P/合集/剧集批量下载（**多选时下载面板按各条目时长汇总「预计总大小」**）、清晰度、编码（AVC/HEVC/AV1）、**音频质量（自动 / Hi-Res 无损 / 杜比全景声 / 192K / 132K / 64K）**、仅音频、**内嵌弹幕 / 单独保存弹幕文件** → 批量创建下载任务（列表下载按列表名建子文件夹）；官方 iframe 在线预览；**单P视频（无分P/合集列表）左栏展示完整详情卡：完整简介、全部数据、视频参数、B站标签与下载提示，卡片与右栏底部对齐不留空白**；最近任务 |
 | `/search` 搜索 | **增强功能**（原桌面版没有关键词搜索接口）：B站关键词搜索（视频/UP主、排序、分页）；搜索不可用时可直接回首页粘贴链接 |
 | `/downloads` 下载 | 任务统计 + 状态 Tabs；实时进度（SSE）、速度、剩余时间；暂停/继续/取消/重试/删除；下载文件、复制路径；**列表名 / 内嵌弹幕 / 弹幕文件徽标与弹幕数量、弹幕文件夹路径**；**服务端无 ffmpeg 时的「浏览器合并」（ffmpeg.wasm，手机网页端可用）与音视频分片单独下载**；导出/导入 JSON、清理已完成、清空全部 |
 | `/account` 账号 | B站扫码登录（服务端保存 Cookie）、用户信息、退出登录；登录后可下载 1080P+ 等高清清晰度 |
@@ -86,12 +86,19 @@ npm run electron:build
 
 ### 抖音分享链接解析
 
-- 输入框可直接粘贴抖音完整分享文案、`https://v.douyin.com/...` 短链、`https://www.douyin.com/video/<id>` 或纯数字作品 ID。
+- 输入框可直接粘贴抖音完整分享文案、`https://v.douyin.com/...` 短链、`https://www.douyin.com/video/<id>` 或纯数字作品 ID；TikTok 支持公开视频链接与 `vm.tiktok.com` / `vt.tiktok.com` 分享短链。
 - 解析不走需要 `a_bogus` 签名的 Web API，而是复用 H5 分享页链路：短链 302 → `aweme_id` → `www.iesdouyin.com/share/video/<id>/` → 内联 `_ROUTER_DATA`，首次请求会用 ttwid 注册接口取匿名 Cookie 并缓存（详见 `src/server/douyin/client.ts`）。
 - 播放地址取 `video.play_addr.uri` 并按清晰度设置 `ratio`（`play` 为无水印，页面里的 `playwm` 不是）；4K 原画使用 `ratio=default`，不能把 `2160p` 当成 4K。分享页提供 `bit_rate` 时保留全部档位；未提供时探测 2160/1440/1080/720/540/480/360 候选，并通过 CDN 文件大小/ETag 识别 ratio 别名，不把同一文件重复标成不同分辨率。视频为已含音轨的单文件 MP4。
-- 服务端把抖音作品映射成与 B 站相同的 `VideoInfo` / `StreamsResponse` 契约（`source="douyin"` + `features` 声明可用能力），前端不再有「抖音专属卡片」：同一套视频卡、详情卡、下载选项与下载页直接渲染，只是按 `features` 隐藏来源不支持的字幕/弹幕/音频质量选项。
+- 服务端把抖音与 TikTok 公开作品映射成与 B 站相同的 `VideoInfo` / `StreamsResponse` 契约（来源字段分别标记为 `douyin` / `tiktok`，并由 `features` 声明可用能力），前端不再有「抖音专属卡片」：同一套视频卡、详情卡、下载选项与下载页直接渲染，只是按 `features` 隐藏来源不支持的字幕/弹幕/音频质量选项。
 - 下载任务保存所选清晰度/编码与作品 ID，worker 执行时重新解析该档的新鲜直链（抖音 CDN 地址带时效签名），直接落盘 `.mp4`，不经过 ffmpeg 合并。
 - 可单独保存纯音频为 M4A：作品没有独立音频直链时，会下载所选 MP4 到临时目录并用服务端 FFmpeg 提取原音轨；该模式需要 FFmpeg，且流量与耗时取决于所选视频大小。当前不支持抖音图集批量下载、字幕与弹幕（作品页不提供对应数据）。
+
+### YouTube 链接解析与下载
+
+- 支持 `youtube.com/watch?v=...`、`youtu.be/...`、`youtube.com/shorts/...`、`/live/` 与 `/embed/` 链接；也能从含中文标题的分享文本中提取链接。
+- 视频标题/频道名来自 YouTube oEmbed，预览使用 YouTube 隐私增强域名播放器。该路径仅处理公开元数据，不解析或代理任意外部 URL。
+- MP4 流式下载由服务器上的 `yt-dlp` 执行。将 `yt-dlp` 安装到运行 bilidown 的主机 PATH，或设置 `YT_DLP_PATH` 指向可执行文件；需要可用的 `ffmpeg` 才能合并分离音视频。桌面版同样从桌面应用启动环境读取 PATH/`YT_DLP_PATH`。
+- YouTube 下载为直接浏览器下载，不进入本项目的持久化任务队列；仅用于你拥有或获授权且未受 DRM 保护的内容，并遵守平台条款与适用法律。
 
 ### 下载流程（与原版对应）
 
@@ -202,7 +209,7 @@ bilidown-web/
 │  │  ├─ page.tsx               # 首页
 │  │  ├─ search/ account/ downloads/ settings/ tools/
 │  │  └─ api/                   # B站代理、任务、设置、系统、工具等 Route Handlers
-│  ├─ server/                   # 服务端：bili 客户端/WBI、douyin 解析、下载引擎、ffmpeg、浏览器 ffmpeg 资源检测、存储、SSE、设置
+│  ├─ server/                   # 服务端：bili 客户端/WBI、douyin / TikTok 解析、下载引擎、ffmpeg、浏览器 ffmpeg 资源检测、存储、SSE、设置
 │  ├─ lib/                      # 类型契约、常量、API client、格式化、browser-ffmpeg.ts（浏览器合并）
 │  ├─ hooks/                    # use-video/use-search/use-tasks/use-settings/use-account
 │  └─ components/               # ui(shadcn) / layout / shared / home / search / downloads / account / settings / tools
@@ -211,6 +218,8 @@ bilidown-web/
 ## API 一览
 
 - B站：`/api/bili/video`、`/api/bili/streams`、`/api/bili/search`、`/api/bili/suggest`、`/api/bili/nav`、`/api/bili/login/qrcode`、`/api/bili/login/poll`、`/api/bili/logout`、`/api/bili/resolve`
+- YouTube：`/api/youtube/video?id=<11字符视频ID>`（oEmbed 元数据）、`/api/youtube/download?id=<11字符视频ID>`（服务器 yt-dlp 流式下载）
+- TikTok：`/api/tiktok/video?input=<公开视频链接或分享短链>`、`/api/tiktok/streams?videoId=<数字视频ID>`。解析仅消费公开视频页内可用数据；不可见/受限作品会返回明确错误。
 - 抖音：`/api/douyin/video`（GET `input`，返回与 B 站同构的 VideoResponse）、`/api/douyin/streams`（GET `awemeId`，可附 `qn` / `codec` 选择清晰度和编码）
 - 任务：`/api/tasks`（GET/POST/DELETE）、`/api/tasks/[id]/action`、`/api/tasks/[id]/file`（`?part=video|audio` 单独下载未合并的音视频分片，支持 Range）、`/api/tasks/[id]/reveal`、`/api/tasks/events`（SSE）、`/api/tasks/export`、`/api/tasks/import`
 - 设置/系统：`/api/settings`（GET/PUT）、`/api/system/info`、`/api/update/check`

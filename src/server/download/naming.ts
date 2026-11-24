@@ -71,9 +71,15 @@ export function planOutputPath(options: {
   folder?: string | null;
   /** 列表内的序号（分P页码 / 合集剧集序号），用于生成「P<n> 标题」文件名 */
   index?: number | null;
+  /** 抖音等平台要求固定使用作品编号作为文件名时覆盖命名模板。 */
+  fileNameBase?: string;
 }): OutputPlan {
-  const { downloadDir, namingTemplate, context, extension, folder, index } = options;
+  const { downloadDir, namingTemplate, context, extension, folder, index, fileNameBase } = options;
   const folderName = (folder ?? "").trim() ? sanitizeFileName((folder ?? "").trim()) : "";
+  const outputDir = folderName ? path.join(downloadDir, folderName) : downloadDir;
+  if (fileNameBase) {
+    return { dir: outputDir, fileName: sanitizeFileName(fileNameBase) + extension };
+  }
   if (folderName) {
     const prefix = typeof index === "number" && Number.isFinite(index) && index > 0 ? "P" + String(index) + " " : "";
     const fileName = sanitizeFileName(prefix + (context.partTitle || context.title));

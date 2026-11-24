@@ -7,6 +7,7 @@ import type { Codec, DownloadTask, SavedTaskFile, StreamDetail, StreamSource, Vi
 
 import { buildBiliHeaders, getPlayStreams, getVideoInfo } from "../bili/client";
 import { buildDouyinMediaHeaders, getDouyinStreams } from "../douyin/client";
+import { buildTikTokMediaHeaders, getTikTokStreams } from "../tiktok/client";
 import {
   detectFfmpeg,
   extractAudioToM4a,
@@ -544,7 +545,9 @@ export async function executeTask(context: TaskExecutionContext): Promise<Worker
 
   let videoInfo: VideoInfo | null = null;
   const isDouyin = task.source === "douyin";
-  if (!isDouyin) {
+  const isTikTok = task.source === "tiktok";
+  const isExternalVideo = isDouyin || isTikTok;
+  if (!isExternalVideo) {
     try {
       videoInfo = await getVideoInfo({ bvid: task.bvid }, settings.cookie);
     } catch (error) {
@@ -561,11 +564,13 @@ export async function executeTask(context: TaskExecutionContext): Promise<Worker
   const warnings: string[] = [];
 
   let selected: StreamDetail | null = null;
-  const videoTmp = path.join(tmpDir, isDouyin ? "video.mp4" : "video.m4s");
+  const videoTmp = path.join(tmpDir, isExternalVideo ? "video.mp4" : "video.m4s");
   const audioTmp = path.join(tmpDir, "audio.m4s");
   const extractedAudioTmp = path.join(tmpDir, "extracted-audio.m4a");
   if (needsMedia) {
-    selected = isDouyin
+    selected = isTikTok
+      ? (await getTikTokStreams(task.bvid)).selected
+      : isDouyin
       ? (await getDouyinStreams(task.bvid, task.qn, task.codec, task.audioOnly)).selected
       : (await getPlayStreams({
           bvid: task.bvid,
@@ -583,11 +588,11 @@ export async function executeTask(context: TaskExecutionContext): Promise<Worker
       warnings.push("该视频没有可用的音频流，未保存独立音频");
     }
 
-    const extractDouyinAudio = isDouyin && task.saveAudio && Boolean(selected.audioEmbedded);
-    if (extractDouyinAudio && !ffmpegAvailable && !task.downloadVideo) {
-      throw new Error("抖音纯音频下载需要可用的服务端 FFmpeg 才能从 MP4 提取音轨");
+    const extractEmbeddedAudio = isExternalVideo && task.saveAudio && Boolean(selected.audioEmbedded);
+    if (extractEmbeddedAudio && !ffmpegAvailable && !task.downloadVideo) {
+      throw new Error((isDouyin ? "抖音" : "TikTok") + "纯音频下载需要可用的服务端 FFmpeg 才能从 MP4 提取音轨");
     }
-    const downloadVideoSource = task.downloadVideo || extractDouyinAudio;
+    const downloadVideoSource = task.downloadVideo || extractEmbeddedAudio;
     const expectsVideo = downloadVideoSource && Boolean(selected.video);
     const expectsAudio = Boolean(selected.audio);
     const expectedTotal = (expectsVideo ? (selected.video?.size ?? 0) : 0) + (selected.audio?.size ?? 0);
@@ -599,7 +604,7 @@ export async function executeTask(context: TaskExecutionContext): Promise<Worker
       audioQualityName: selected.audioQuality?.label ?? "自动",
       totalBytes: expectedTotal,
     });
-    const headers = isDouyin ? buildDouyinMediaHeaders() : buildBiliHeaders(settings.cookie);
+    const headers = isTikTok ? buildTikTokMediaHeaders() : isDouyin ? buildDouyinMediaHeaders() : buildBiliHeaders(settings.cookie);
     const threads = normalizeThreads(settings.downloadThreads);
     const progress = { videoDone: 0, videoTotal: 0, audioDone: 0, audioTotal: 0 };
     let totalBytes = expectedTotal;
@@ -670,6 +675,7 @@ export async function executeTask(context: TaskExecutionContext): Promise<Worker
   const planFor = (extension: OutputExtension) => planOutputPath({
     downloadDir, namingTemplate: settings.namingTemplate, context: namingContext,
     extension, folder: listFolder, index: listIndex,
+    fileNameBase: isExternalVideo ? task.bvid : undefined,
   });
   const resources = await prepareTaskResources({
     task, settings, aid: videoInfo?.aid ?? task.aid, duration, tmpDir, canEmbed: canMerge, signal,
@@ -779,7 +785,7 @@ export async function executeTask(context: TaskExecutionContext): Promise<Worker
       resourceDir = path.dirname(mainFile.filePath);
     }
 
-    if (task.saveAudio && selected?.audioEmbedded && isDouyin) {
+    if (task.saveAudio && selected?.audioEmbedded && isExternalVideo) {
       if (!ffmpegAvailable) {
         warnings.push("抖音独立音频提取需要可用的服务端 FFmpeg，已保留已下载的视频文件");
       } else {

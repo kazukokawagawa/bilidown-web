@@ -10,7 +10,7 @@ const require = createRequire(import.meta.url);
 const clientFile = path.join(root, "src/server/douyin/client.ts");
 const moduleCache = new Map();
 const mocks = new Map([
-  ["@/lib/link-input", { extractDouyinUrl: () => null }],
+  ["@/lib/link-input", { extractDouyinUrl: (input) => /^https?:\/\/(?:www\.)?(?:douyin\.com|iesdouyin\.com)(?:[/:?#]|$)/i.test(input) ? input : null }],
   ["../http", { HttpError: class HttpError extends Error { constructor(message, status, code) { super(message); this.status = status; this.code = code; } } }],
 ]);
 
@@ -38,7 +38,7 @@ function load(file) {
 const item = {
   aweme_id: "7587867698244144419",
   desc: "恋雪季",
-  statistics: { play_count: "12.3万", danmaku_count: "456" },
+  statistics: { play_count: "12.3万", danmaku_count: "456", digg_count: "789", comment_count: "123", collect_count: "45", share_count: "67" },
   video: {
     width: 2160,
     height: 3840,
@@ -135,8 +135,12 @@ try {
   assert.equal(new URL(fourK.selected.video.url).searchParams.get("ratio"), "default");
 
   const parsed = await getDouyinVideo("7587867698244144419");
-  assert.equal(parsed.video.stat.view, 123000);
-  assert.equal(parsed.video.stat.danmaku, 456);
+  assert.equal(parsed.video.stat.view, 0);
+  assert.equal(parsed.video.stat.danmaku, 0);
+  assert.equal(parsed.video.stat.like, 789);
+  assert.equal(parsed.video.stat.reply, 123);
+  assert.equal(parsed.video.stat.favorite, 45);
+  assert.equal(parsed.video.stat.share, 67);
 
   html = htmlForVideo({
     aweme_id: "7587867698244144419",
@@ -204,6 +208,35 @@ try {
   assert.equal(new URL(sevenTiers.selected.video.url).searchParams.get("video_id"), "tier-1440");
   assert.equal(new URL(sevenTiers.selected.video.url).searchParams.get("ratio"), "1440p");
   assert.equal(requests.filter(({ method }) => method === "HEAD").length, 36);
+
+  html = htmlForVideo({
+    aweme_id: "7700628770583248497",
+    aweme_type: 2,
+    desc: "图文简介\n#旅行",
+    // 真实图文数据也会带占位 play_addr；aweme_type 才是图文判断的关键。
+    video: { duration: 0, play_addr: { uri: "image-note-placeholder" }, bit_rate: null },
+    images: [
+      {
+        url_list: ["https://p3.douyinpic.com/preview.jpeg"],
+        download_url_list: ["https://p3.douyinpic.com/original.jpeg"],
+        live_photo_video: { play_addr: { url_list: ["https://v3.douyinvod.com/live.mp4"] } },
+      },
+      { url_list: ["https://p3.douyinpic.com/second.webp"] },
+    ],
+  });
+  const imagePost = await getDouyinVideo("7700628770583248497");
+  assert.equal(imagePost.video.features.video, false);
+  assert.equal(imagePost.video.pages.length, 0);
+  assert.equal(imagePost.video.preview, undefined);
+  assert.equal(imagePost.video.desc, "图文简介\n#旅行");
+  assert.deepEqual(imagePost.video.images, [
+    {
+      url: "https://p3.douyinpic.com/preview.jpeg",
+      downloadUrl: "https://p3.douyinpic.com/original.jpeg",
+      liveVideoUrl: "https://v3.douyinvod.com/live.mp4",
+    },
+    { url: "https://p3.douyinpic.com/second.webp" },
+  ]);
 
   console.log("Douyin seven bitrates, true 4K default ratio, alias filtering and sizes passed.");
 } finally {
