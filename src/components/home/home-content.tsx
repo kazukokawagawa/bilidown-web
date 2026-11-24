@@ -19,8 +19,8 @@ import { VideoCard } from "./video-card";
 import { VideoDetailCard } from "./video-detail-card";
 import { DouyinImagePostPanel } from "./douyin-image-post-panel";
 import { YoutubeResultPanel } from "./youtube-result-panel";
-import { extractYoutubeVideoId } from "@/lib/link-input";
-
+import { extractYoutubeVideoId, extractTwitterStatusId } from "@/lib/link-input";
+import { TwitterResultPanel } from "./twitter-result-panel";
 function ParseResultSkeleton() {
   return (
     <div className="grid gap-6 lg:grid-cols-[minmax(0,1.9fr)_minmax(0,1fr)]">
@@ -41,6 +41,7 @@ export function HomeContent() {
   const searchParams = useSearchParams();
   const autoParseRef = useRef<string | null>(null);
   const [youtubeId, setYoutubeId] = useState<string | null>(null);
+  const [twitterId, setTwitterId] = useState<string | null>(null);
   const {
     input,
     setInput,
@@ -96,10 +97,19 @@ export function HomeContent() {
     const text = (value ?? input).trim();
     const videoId = extractYoutubeVideoId(text);
     if (videoId) {
+      setTwitterId(null);
       setYoutubeId(videoId);
       setInput(text);
       return;
     }
+    const statusId = extractTwitterStatusId(text);
+    if (statusId) {
+      setYoutubeId(null);
+      setTwitterId(statusId);
+      setInput(text);
+      return;
+    }
+    setTwitterId(null);
     setYoutubeId(null);
     void parse(value);
   }, [input, parse, setInput]);
@@ -150,7 +160,7 @@ export function HomeContent() {
     <div className="mx-auto max-w-6xl space-y-6 p-4 sm:p-6">
       <PageHeader
         title="解析下载"
-        description="支持 B 站、抖音、TikTok 与 YouTube 视频解析下载。"
+        description="支持 B 站、抖音、TikTok、YouTube 与 X（Twitter）视频解析下载。"
       />
 
       <ParseInput
@@ -162,6 +172,8 @@ export function HomeContent() {
 
       {youtubeId ? (
         <YoutubeResultPanel key={youtubeId} videoId={youtubeId} />
+      ) : twitterId ? (
+        <TwitterResultPanel key={twitterId} statusId={twitterId} />
       ) : parsing && !video ? (
         <ParseResultSkeleton />
       ) : video ? (

@@ -1,6 +1,6 @@
 # bilidown-web
 
-把 Electron 桌面应用 **bilidown 1.2.6** 从 B 站视频下载器扩展为面向多平台的下载工具（当前支持哔哩哔哩、抖音、TikTok 与 YouTube），并迁移为 **Next.js + shadcn/ui** 网站，附带 **Electron 桌面版壳**：同一套代码既可用浏览器访问，也可打包成 Windows 桌面应用，直接使用本机下载目录、系统托盘、协议链接、通知与关机等本地能力。
+把 Electron 桌面应用 **bilidown 1.2.6** 从 B 站视频下载器扩展为面向多平台的下载工具（当前支持哔哩哔哩、抖音、TikTok、YouTube 与 X（Twitter）），并迁移为 **Next.js + shadcn/ui** 网站，附带 **Electron 桌面版壳**：同一套代码既可用浏览器访问，也可打包成 Windows 桌面应用，直接使用本机下载目录、系统托盘、协议链接、通知与关机等本地能力。
 
 原应用（Electron `app.asar`）先经过解包与可读化还原，再逆向出完整规格（`docs/original-spec.md`）→ 按规格重建本仓库（`docs/blueprint.md` 为迁移设计蓝图）。逆向过程产物未包含在仓库中，仓库只保留可运行源码与规格文档。
 
@@ -46,7 +46,7 @@ npm run build        # 生产构建
 npm run start        # 生产启动（standalone 启动器，默认 3000；可用 -- --port 3100 指定端口）
 ```
 
-启动后在浏览器打开对应地址即可。首页可粘贴 B 站、抖音、TikTok 或 YouTube 视频链接/分享文案解析；YouTube 下载需要在服务端安装 yt-dlp。
+启动后在浏览器打开对应地址即可。首页可粘贴 B 站、抖音、TikTok、YouTube 或 X（Twitter）视频链接/分享文案解析；YouTube 与 X（Twitter）下载需要在服务端安装 yt-dlp。
 
 ### 桌面版（Electron）
 
@@ -99,6 +99,12 @@ npm run electron:build
 - 视频标题/频道名来自 YouTube oEmbed，预览使用 YouTube 隐私增强域名播放器。该路径仅处理公开元数据，不解析或代理任意外部 URL。
 - MP4 流式下载由服务器上的 `yt-dlp` 执行。将 `yt-dlp` 安装到运行 bilidown 的主机 PATH，或设置 `YT_DLP_PATH` 指向可执行文件；需要可用的 `ffmpeg` 才能合并分离音视频。桌面版同样从桌面应用启动环境读取 PATH/`YT_DLP_PATH`。
 - YouTube 下载为直接浏览器下载，不进入本项目的持久化任务队列；仅用于你拥有或获授权且未受 DRM 保护的内容，并遵守平台条款与适用法律。
+
+### X（Twitter）视频下载
+
+- 支持从 `x.com` / `twitter.com` 的帖子链接（含分享文案）提取帖子 ID；下载固定构造 X 帖子 URL，不接受任意外部 URL。
+- 视频由服务器上的 `yt-dlp` 流式下载；安装方式及 `YT_DLP_PATH` 配置同 YouTube。当前只处理公开可访问的视频帖子，不提供登录凭据或访问限制绕过功能。
+- 下载直接由浏览器接收，不进入持久化任务队列。接口：`/api/twitter/download?id=<数字帖子ID>`。
 
 ### 下载流程（与原版对应）
 
@@ -219,6 +225,7 @@ bilidown-web/
 
 - B站：`/api/bili/video`、`/api/bili/streams`、`/api/bili/search`、`/api/bili/suggest`、`/api/bili/nav`、`/api/bili/login/qrcode`、`/api/bili/login/poll`、`/api/bili/logout`、`/api/bili/resolve`
 - YouTube：`/api/youtube/video?id=<11字符视频ID>`（oEmbed 元数据）、`/api/youtube/download?id=<11字符视频ID>`（服务器 yt-dlp 流式下载）
+- X（Twitter）：`/api/twitter/download?id=<数字帖子ID>`（服务器 yt-dlp 流式下载）
 - TikTok：`/api/tiktok/video?input=<公开视频链接或分享短链>`、`/api/tiktok/streams?videoId=<数字视频ID>`。解析仅消费公开视频页内可用数据；不可见/受限作品会返回明确错误。
 - 抖音：`/api/douyin/video`（GET `input`，返回与 B 站同构的 VideoResponse）、`/api/douyin/streams`（GET `awemeId`，可附 `qn` / `codec` 选择清晰度和编码）
 - 任务：`/api/tasks`（GET/POST/DELETE）、`/api/tasks/[id]/action`、`/api/tasks/[id]/file`（`?part=video|audio` 单独下载未合并的音视频分片，支持 Range）、`/api/tasks/[id]/reveal`、`/api/tasks/events`（SSE）、`/api/tasks/export`、`/api/tasks/import`

@@ -19,6 +19,7 @@ function isActive(pathname: string, href: string): boolean {
 export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = usePathname();
   const [system, setSystem] = useState<SystemInfo | null>(null);
+  const ytDlp = system?.ytDlp;
   const [user, setUser] = useState<BiliUser | null>(null);
   const navRef = useRef<HTMLElement | null>(null);
   const linkRefs = useRef<Array<HTMLAnchorElement | null>>([]);
@@ -146,20 +147,22 @@ export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
             </>
           )}
         </div>
-        <div key={system === null ? "yt-loading" : system.ytDlp.available ? "yt-ready" : "yt-missing"} className="anim-fade-in flex items-center gap-1.5">
+        <div className="anim-fade-in flex items-center gap-1.5">
           {system === null ? (
             <>
               <span className="live-dot" aria-hidden="true" />
               <span>YouTube 下载器检测中…</span>
             </>
+          ) : typeof ytDlp?.available !== "boolean" ? (
+            <span>yt-dlp：服务端未返回检测结果</span>
           ) : (
             <>
-              {system.ytDlp.available ? (
+              {ytDlp.available ? (
                 <CircleCheck className="h-3.5 w-3.5 text-emerald-500" />
               ) : (
                 <CircleX className="h-3.5 w-3.5 text-red-500" />
               )}
-              <span>yt-dlp {system.ytDlp.available ? `可用${system.ytDlp.version ? ` (${system.ytDlp.version})` : ""}` : "未安装"}</span>
+              <span>yt-dlp {ytDlp.available ? `可用${ytDlp.version ? ` (${ytDlp.version})` : ""}` : "未安装"}</span>
             </>
           )}
         </div>

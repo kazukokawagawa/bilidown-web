@@ -292,8 +292,10 @@ export function VideoDetailCard({ fill, video, page, isLogin = false }: VideoDet
                           if (image.liveVideoUrl) {
                             downloadMedia(image.liveVideoUrl, base + ".mp4");
                           } else {
-                            const ext = new URL(image.url).pathname.match(/\.(jpe?g|png|webp|heic)$/i)?.[1] ?? "jpg";
-                            downloadMedia(image.url, base + "." + ext);
+                            // url 是页面预览图；downloadUrl 才是作品提供的原图地址。
+                            const imageUrl = image.downloadUrl || image.url;
+                            const ext = new URL(imageUrl).pathname.match(/\.(jpe?g|png|webp|heic)$/i)?.[1] ?? "jpg";
+                            downloadMedia(imageUrl, base + "." + ext);
                           }
                         }}
                       >

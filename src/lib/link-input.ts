@@ -28,7 +28,24 @@ const DOUYIN_HOSTS = new Set([
 const TIKTOK_HOSTS = new Set(["tiktok.com", "www.tiktok.com", "vm.tiktok.com", "vt.tiktok.com"]);
 const YOUTUBE_HOSTS = new Set(["youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be", "www.youtu.be"]);
 const YOUTUBE_ID = /^[A-Za-z0-9_-]{11}$/;
+const TWITTER_HOSTS = new Set(["x.com", "www.x.com", "mobile.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com"]);
 
+/** Extract a public X/Twitter status ID from a post URL without resolving redirects. */
+export function extractTwitterStatusId(input: string | null | undefined): string | null {
+  if (!input) return null;
+  const value = extractShareInput(input);
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return null;
+  }
+  if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password || url.port) return null;
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  if (!TWITTER_HOSTS.has(host)) return null;
+  const match = url.pathname.match(/(?:^|\/)status(?:es)?\/(\d{1,25})(?:\/|$)/i);
+  return match?.[1] ?? null;
+}
 /** 裁掉 URL 末尾的中文、全角标点与包裹用的右括号。 */
 function trimUrlTail(value: string): string {
   let end = value.length;

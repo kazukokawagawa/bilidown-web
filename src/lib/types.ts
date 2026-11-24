@@ -441,7 +441,7 @@ export interface SystemInfo {
   platform: string;
   ffmpeg: FfmpegInfo;
   /** YouTube downloader dependency availability on the server/desktop host. */
-  ytDlp: YtDlpInfo;
+  ytDlp?: YtDlpInfo; // 旧版系统信息接口不含此字段
   /** 浏览器端 ffmpeg.wasm 资源状态（用于“无服务端 ffmpeg 时浏览器合并”能力） */
   browserFfmpeg: BrowserFfmpegInfo;
   downloadDir: string;

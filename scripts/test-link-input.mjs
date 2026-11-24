@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { extractBilibiliTarget, extractDouyinUrl, extractTikTokUrl, extractYoutubeVideoId } from "../src/lib/link-input.ts";
+import { extractBilibiliTarget, extractDouyinUrl, extractTikTokUrl, extractYoutubeVideoId, extractTwitterStatusId } from "../src/lib/link-input.ts";
 
 test("keeps existing Bilibili target extraction", () => {
   assert.equal(extractBilibiliTarget("BV1GJ411x7h7"), "BV1GJ411x7h7");
@@ -54,6 +54,20 @@ test("rejects lookalike, malformed, and credentialed YouTube URLs", () => {
   assert.equal(extractYoutubeVideoId("javascript://youtube.com/watch?v=dQw4w9WgXcQ"), null);
 });
 
+
+test("extracts X/Twitter status IDs from supported post URL forms", () => {
+  assert.equal(extractTwitterStatusId("https://x.com/example/status/1234567890?s=20"), "1234567890");
+  assert.equal(extractTwitterStatusId("分享链接 https://mobile.twitter.com/i/status/987654321/photo/1 分享"), "987654321");
+  assert.equal(extractTwitterStatusId("http://www.twitter.com/example/statuses/12345#media"), "12345");
+});
+
+test("rejects X/Twitter lookalike, unsafe, and non-status URLs", () => {
+  assert.equal(extractTwitterStatusId("https://x.com.evil.example/user/status/123"), null);
+  assert.equal(extractTwitterStatusId("https://user@x.com/example/status/123"), null);
+  assert.equal(extractTwitterStatusId("https://x.com:8443/example/status/123"), null);
+  assert.equal(extractTwitterStatusId("javascript://x.com/example/status/123"), null);
+  assert.equal(extractTwitterStatusId("https://x.com/example"), null);
+});
 
 test("extracts TikTok URLs from share text and normalizes scheme", () => {
   assert.equal(extractTikTokUrl("复制打开 https://vm.tiktok.com/ZMabc123/ 看视频"), "https://vm.tiktok.com/ZMabc123/");
