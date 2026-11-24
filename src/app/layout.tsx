@@ -19,8 +19,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "bilidown · B站视频下载器",
-  description: "B 站视频解析与下载工具（Next.js + shadcn/ui 迁移版）",
+  title: "bilidown · 多平台视频下载器",
+  description: "解析并下载多个平台的视频内容，支持哔哩哔哩与抖音，更多平台持续扩展。",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

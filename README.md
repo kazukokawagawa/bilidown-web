@@ -1,6 +1,6 @@
 # bilidown-web
 
-把 Electron 桌面应用 **bilidown 1.2.6**（B站视频下载器）迁移为 **Next.js + shadcn/ui** 网站，并附带 **Electron 桌面版壳**：同一套代码既可用浏览器访问，也可打包成 Windows 桌面应用，直接使用本机下载目录、系统托盘、协议链接、通知与关机等本地能力。
+把 Electron 桌面应用 **bilidown 1.2.6** 从 B 站视频下载器扩展为面向多平台的下载工具（当前支持哔哩哔哩与抖音），并迁移为 **Next.js + shadcn/ui** 网站，附带 **Electron 桌面版壳**：同一套代码既可用浏览器访问，也可打包成 Windows 桌面应用，直接使用本机下载目录、系统托盘、协议链接、通知与关机等本地能力。
 
 原应用（Electron `app.asar`）先经过解包与可读化还原，再逆向出完整规格（`docs/original-spec.md`）→ 按规格重建本仓库（`docs/blueprint.md` 为迁移设计蓝图）。逆向过程产物未包含在仓库中，仓库只保留可运行源码与规格文档。
 

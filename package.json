@@ -2,7 +2,7 @@
   "name": "bilidown-web",
   "version": "0.2.0",
   "private": true,
-  "description": "bilidown - B站视频下载器（Next.js 网站 + Electron 桌面版）",
+  "description": "bilidown - 多平台视频下载器（当前支持哔哩哔哩与抖音）",
   "author": "bilidown-web contributors",
   "main": "electron/main.cjs",
   "scripts": {

@@ -6,7 +6,7 @@ export interface NamingPlaceholder {
 
 /** 与 docs/blueprint.md §4 保持一致的文件命名占位符 */
 export const NAMING_PLACEHOLDERS: NamingPlaceholder[] = [
-  { key: "{title}", label: "视频标题", sample: "【示例】B站视频标题" },
+  { key: "{title}", label: "视频标题", sample: "【示例】视频标题" },
   { key: "{part}", label: "分P标题", sample: "P1 分P标题" },
   { key: "{bvid}", label: "BV 号", sample: "BV1xx411c7mD" },
   { key: "{quality}", label: "清晰度", sample: "1080P 高清" },

@@ -77,7 +77,7 @@ export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
         </div>
         <div className="leading-tight">
           <p className="text-sm font-semibold">bilidown</p>
-          <p className="text-xs text-muted-foreground">B站视频下载器</p>
+          <p className="text-xs text-muted-foreground">多平台视频下载器</p>
         </div>
       </Link>
 

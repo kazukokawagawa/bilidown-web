@@ -40,7 +40,7 @@ export function ParseInput({ value, loading, onChange, onParse }: ParseInputProp
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!value.trim()) {
-      toast.error("请输入视频链接或 BV 号");
+      toast.error("请输入支持的平台视频链接或编号");
       return;
     }
     onParse();
@@ -54,7 +54,7 @@ export function ParseInput({ value, loading, onChange, onParse }: ParseInputProp
           解析视频
         </CardTitle>
         <CardDescription>
-          支持 B 站 BV/av、视频/番剧短链与抖音分享链接
+          目前支持哔哩哔哩与抖音，更多平台将持续扩展
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
@@ -62,8 +62,8 @@ export function ParseInput({ value, loading, onChange, onParse }: ParseInputProp
           <Input
             value={value}
             onChange={(event) => onChange(event.target.value)}
-            placeholder="BV/av 号或 B 站、抖音分享链接"
-            aria-label="视频分享链接或编号"
+            placeholder="粘贴哔哩哔哩或抖音视频链接 / 分享文案"
+            aria-label="视频链接、分享文案或编号"
             autoComplete="off"
             spellCheck={false}
             disabled={loading}
@@ -86,7 +86,7 @@ export function ParseInput({ value, loading, onChange, onParse }: ParseInputProp
             </Button>
           </div>
         </form>
-        <p className="text-xs text-muted-foreground">回车解析；抖音分享文案中的链接会自动提取。</p>
+        <p className="text-xs text-muted-foreground">回车解析；支持从分享文案中自动提取链接。</p>
       </CardContent>
     </Card>
   );
