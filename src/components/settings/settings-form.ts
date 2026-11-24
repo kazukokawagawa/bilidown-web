@@ -12,6 +12,7 @@ export type SettingsFormState = Pick<
   | "preferCodec"
   | "mergeWithFfmpeg"
   | "ffmpegPath"
+  | "ytDlpPath"
   | "proxy"
   | "theme"
   | "clipboardWatch"
@@ -37,6 +38,7 @@ export function toSettingsForm(settings: AppSettings | PublicSettings): Settings
     preferCodec: settings.preferCodec,
     mergeWithFfmpeg: settings.mergeWithFfmpeg,
     ffmpegPath: settings.ffmpegPath,
+    ytDlpPath: settings.ytDlpPath,
     proxy: settings.proxy,
     theme: settings.theme,
     clipboardWatch: settings.clipboardWatch,

@@ -57,6 +57,7 @@ export function SettingsView() {
     if (!currentForm) return;
     try {
       await save(currentForm);
+      await reloadSystem();
       // 保存成功后清空本地草稿，重新从服务端设置派生
       setForm(null);
       setTheme(currentForm.theme);
@@ -72,6 +73,7 @@ export function SettingsView() {
     try {
       const defaults = defaultSettingsForm();
       await save(defaults);
+      await reloadSystem();
       setForm(null);
       setTheme(defaults.theme);
       window.dispatchEvent(new Event("bilidown:settings-changed"));

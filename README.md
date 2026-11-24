@@ -97,7 +97,7 @@ npm run electron:build
 
 - 支持 `youtube.com/watch?v=...`、`youtu.be/...`、`youtube.com/shorts/...`、`/live/` 与 `/embed/` 链接；也能从含中文标题的分享文本中提取链接。
 - 视频标题/频道名来自 YouTube oEmbed，预览使用 YouTube 隐私增强域名播放器。该路径仅处理公开元数据，不解析或代理任意外部 URL。
-- MP4 流式下载由服务器上的 `yt-dlp` 执行。将 `yt-dlp` 安装到运行 bilidown 的主机 PATH，或设置 `YT_DLP_PATH` 指向可执行文件；需要可用的 `ffmpeg` 才能合并分离音视频。桌面版同样从桌面应用启动环境读取 PATH/`YT_DLP_PATH`。
+- MP4 流式下载由服务器上的 `yt-dlp` 执行。可在「设置 → 下载」填写 yt-dlp 可执行文件路径；留空时依次使用 `YT_DLP_PATH` 环境变量与主机 PATH。需要可用的 `ffmpeg` 才能合并分离音视频。桌面版从同一设置项读取路径。
 - YouTube 下载为直接浏览器下载，不进入本项目的持久化任务队列；仅用于你拥有或获授权且未受 DRM 保护的内容，并遵守平台条款与适用法律。
 
 ### X（Twitter）视频下载

@@ -17,7 +17,7 @@ export async function GET() {
     const downloadDir = resolveDownloadDir(settings.downloadDir);
     const [ffmpeg, ytDlp, downloadDirWritable] = await Promise.all([
       detectFfmpeg(settings.ffmpegPath),
-      detectYtDlp(process.env.YT_DLP_PATH),
+      detectYtDlp(settings.ytDlpPath),
       isDirWritable(downloadDir),
     ]);
     const info: SystemInfo = {

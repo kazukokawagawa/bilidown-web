@@ -385,6 +385,8 @@ export interface AppSettings {
   preferCodec: Codec;
   mergeWithFfmpeg: boolean;
   ffmpegPath: string;
+  /** Optional yt-dlp executable path; empty uses YT_DLP_PATH or PATH. */
+  ytDlpPath: string;
   cookie: BiliCookie;
   proxy: string;
   theme: "light" | "dark" | "system";

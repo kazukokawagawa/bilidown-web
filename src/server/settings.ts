@@ -105,6 +105,7 @@ export function normalizeSettings(raw: unknown): AppSettings {
     preferCodec: isCodec(raw.preferCodec) ? raw.preferCodec : DEFAULT_SETTINGS.preferCodec,
     mergeWithFfmpeg: normalizeBoolean(raw.mergeWithFfmpeg, DEFAULT_SETTINGS.mergeWithFfmpeg),
     ffmpegPath: typeof raw.ffmpegPath === "string" ? raw.ffmpegPath.trim() : DEFAULT_SETTINGS.ffmpegPath,
+    ytDlpPath: typeof raw.ytDlpPath === "string" ? raw.ytDlpPath.trim().slice(0, 1000) : DEFAULT_SETTINGS.ytDlpPath,
     cookie: normalizeCookie(raw.cookie),
     proxy: typeof raw.proxy === "string" ? raw.proxy.trim() : DEFAULT_SETTINGS.proxy,
     theme: isTheme(raw.theme) ? raw.theme : DEFAULT_SETTINGS.theme,
@@ -189,6 +190,11 @@ export function normalizeSettingsPatch(raw: unknown): Partial<AppSettings> {
     if (typeof value !== "string") throw new SettingsValidationError("ffmpegPath 必须是字符串");
     patch.ffmpegPath = value.trim().slice(0, 1000);
   }
+  if ("ytDlpPath" in raw) {
+    const value = raw.ytDlpPath;
+    if (typeof value !== "string") throw new SettingsValidationError("ytDlpPath 必须是字符串");
+    patch.ytDlpPath = value.trim().slice(0, 1000);
+  }
   if ("proxy" in raw) {
     const value = raw.proxy;
     if (typeof value !== "string") throw new SettingsValidationError("proxy 必须是字符串");
@@ -269,6 +275,10 @@ export async function getSettings(): Promise<AppSettings> {
     // 防御式兼容：Next dev 热更新后 globalThis 缓存的对象可能来自旧版本，缺少新增字段时补默认值
     if (typeof state.cached.defaultAudioQualityId !== "number") {
       state.cached = { ...state.cached, defaultAudioQualityId: DEFAULT_SETTINGS.defaultAudioQualityId };
+    }
+    // Keep the dev-server singleton compatible when a newly added setting lands via HMR.
+    if (typeof state.cached.ytDlpPath !== "string") {
+      state.cached = { ...state.cached, ytDlpPath: DEFAULT_SETTINGS.ytDlpPath };
     }
     return state.cached;
   }

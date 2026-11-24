@@ -67,6 +67,7 @@ export function DownloadSettingsCard({
   style,
 }: DownloadSettingsCardProps) {
   const ffmpeg = systemInfo ? systemInfo.ffmpeg : null;
+  const ytDlp = systemInfo?.ytDlp ?? null;
   const isDesktop = useIsDesktop();
   const desktopBridge = useDesktopBridge();
   // 内嵌字幕或内嵌弹幕都会输出 MKV
@@ -91,7 +92,7 @@ export function DownloadSettingsCard({
     <Card className={className} style={style}>
       <CardHeader>
         <CardTitle>下载</CardTitle>
-        <CardDescription>下载目录、文件命名、清晰度与 ffmpeg 合并策略</CardDescription>
+        <CardDescription>下载目录、文件命名、清晰度、ffmpeg 与 YouTube / X 下载器设置</CardDescription>
       </CardHeader>
       <CardContent className="space-y-5">
         <div className="space-y-2">
@@ -446,6 +447,35 @@ export function DownloadSettingsCard({
                 <span>未检测到 ffmpeg，可填写可执行文件绝对路径</span>
               </>
             )}
+          </div>
+        </div>
+        <div className="space-y-2">
+          <Label htmlFor="ytDlpPath">yt-dlp 路径（YouTube / X）</Label>
+          <Input
+            id="ytDlpPath"
+            value={form.ytDlpPath}
+            onChange={(event) => onChange("ytDlpPath", event.target.value)}
+            placeholder="留空使用 YT_DLP_PATH 环境变量或 PATH 中的 yt-dlp"
+            autoComplete="off"
+            spellCheck={false}
+          />
+          <p className="text-xs text-muted-foreground">
+            填写可执行文件路径（Windows 通常为 yt-dlp.exe）；不要附加参数。保存后检测结果会刷新。下载合并分离音视频仍需 ffmpeg。
+          </p>
+          <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+            {systemLoading ? (
+              <span>检测中…</span>
+            ) : ytDlp?.available ? (
+              <>
+                <CircleCheck className="h-3.5 w-3.5 text-emerald-500" />
+                <span>已检测到 yt-dlp {ytDlp.version ?? ""}（{ytDlp.path}）</span>
+              </>
+            ) : systemInfo?.ytDlp ? (
+              <>
+                <CircleX className="h-3.5 w-3.5 text-red-500" />
+                <span>未检测到 yt-dlp；请填写有效路径或安装到 PATH</span>
+              </>
+            ) : null}
           </div>
         </div>
       </CardContent>

@@ -48,7 +48,7 @@ export function SystemInfoCard({
       <CardHeader className="flex-row items-start justify-between gap-3">
         <div className="space-y-1">
           <CardTitle>系统信息</CardTitle>
-          <CardDescription>服务端运行环境与 ffmpeg 检测结果</CardDescription>
+          <CardDescription>服务端运行环境、ffmpeg 与 yt-dlp 检测结果</CardDescription>
         </div>
         <Button variant="outline" size="sm" disabled={reloading} onClick={onReload}>
           {reloading ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
@@ -81,6 +81,27 @@ export function SystemInfoCard({
               }
             />
             {info.ffmpeg.path ? <InfoRow label="ffmpeg 路径" value={info.ffmpeg.path} /> : null}
+            {info.ytDlp ? (
+              <>
+                <InfoRow
+                  label="yt-dlp"
+                  value={
+                    info.ytDlp.available ? (
+                      <span className="inline-flex items-center gap-1.5">
+                        <CircleCheck className="h-4 w-4 text-emerald-500" />
+                        {info.ytDlp.version ?? "可用"}
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5">
+                        <CircleX className="h-4 w-4 text-red-500" />
+                        未检测到
+                      </span>
+                    )
+                  }
+                />
+                {info.ytDlp.path ? <InfoRow label="yt-dlp 路径" value={info.ytDlp.path} /> : null}
+              </>
+            ) : null}
             <InfoRow
               label="浏览器合并"
               value={

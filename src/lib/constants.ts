@@ -104,6 +104,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   preferCodec: "avc",
   mergeWithFfmpeg: true,
   ffmpegPath: "ffmpeg",
+  ytDlpPath: "",
   cookie: {},
   proxy: "",
   theme: "system",

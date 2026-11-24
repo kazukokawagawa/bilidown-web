@@ -1,6 +1,8 @@
 import { spawn } from "node:child_process";
 import { Readable } from "node:stream";
 import { errorToResponse, HttpError, queryValue } from "@/server/http";
+import { getSettings } from "@/server/settings";
+import { resolveYtDlpCommand } from "@/server/youtube/yt-dlp";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -10,7 +12,8 @@ export async function GET(request: Request) {
   try {
     const id = queryValue(request, "id")?.trim() ?? "";
     if (!/^[A-Za-z0-9_-]{11}$/.test(id)) throw new HttpError("YouTube 视频链接无效", 400, "INVALID_YOUTUBE_URL");
-    const binary = process.env.YT_DLP_PATH?.trim() || "yt-dlp";
+    const settings = await getSettings();
+    const binary = resolveYtDlpCommand(settings.ytDlpPath);
     const url = `https://www.youtube.com/watch?v=${id}`;
     const child = spawn(binary, [
       "--no-playlist", "--no-warnings", "--no-progress", "--quiet",
@@ -24,7 +27,7 @@ export async function GET(request: Request) {
       child.once("error", reject);
     }).catch((error: unknown) => {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-        throw new HttpError("未安装 yt-dlp。请安装 yt-dlp（并确保 ffmpeg 可用），或设置 YT_DLP_PATH。", 503, "YTDLP_NOT_INSTALLED");
+        throw new HttpError("未检测到 yt-dlp。请在设置页填写可执行文件路径，或设置 YT_DLP_PATH 环境变量；音视频合并需要 ffmpeg。", 503, "YTDLP_NOT_INSTALLED");
       }
       throw error;
     });

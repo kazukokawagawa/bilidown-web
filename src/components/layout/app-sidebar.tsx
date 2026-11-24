@@ -28,6 +28,11 @@ export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
 
   useEffect(() => {
     let cancelled = false;
+    const loadSystem = () => {
+      api.system.info().then((info) => {
+        if (!cancelled) setSystem(info);
+      }).catch(() => undefined);
+    };
     const loadUser = () => {
       api.bili
         .nav()
@@ -37,17 +42,14 @@ export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
         .catch(() => undefined);
     };
 
-    api.system
-      .info()
-      .then((info) => {
-        if (!cancelled) setSystem(info);
-      })
-      .catch(() => undefined);
+    loadSystem();
     loadUser();
     const unsubscribe = subscribeAccountChanged(loadUser);
+    window.addEventListener("bilidown:settings-changed", loadSystem);
     return () => {
       cancelled = true;
       unsubscribe();
+      window.removeEventListener("bilidown:settings-changed", loadSystem);
     };
   }, []);
 

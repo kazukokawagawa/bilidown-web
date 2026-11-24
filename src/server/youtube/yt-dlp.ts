@@ -8,8 +8,12 @@ const globalScope = globalThis as typeof globalThis & { __bilidownYtDlpCache?: M
 const cache = (globalScope.__bilidownYtDlpCache ??= new Map<string, CacheEntry>());
 
 /** Detect the same configurable yt-dlp executable used by the YouTube download route. */
+export function resolveYtDlpCommand(configuredPath: string | null | undefined): string {
+  return configuredPath?.trim() || process.env.YT_DLP_PATH?.trim() || "yt-dlp";
+}
+
 export async function detectYtDlp(configuredPath: string | null | undefined): Promise<YtDlpInfo> {
-  const command = configuredPath?.trim() || "yt-dlp";
+  const command = resolveYtDlpCommand(configuredPath);
   const cached = cache.get(command);
   if (cached && Date.now() - cached.checkedAt < CACHE_TTL_MS) return cached.info;
 
