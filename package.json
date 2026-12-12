@@ -6,6 +6,8 @@
   "author": "bilidown-web contributors",
   "main": "electron/main.cjs",
   "scripts": {
+    "prepare": "node scripts/setup-git-hooks.mjs",
+    "version:bump": "node scripts/bump-version.mjs",
     "postinstall": "node scripts/prepare-ffmpeg-wasm.mjs",
     "predev": "node scripts/prepare-ffmpeg-wasm.mjs",
     "dev": "next dev",

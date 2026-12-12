@@ -11,10 +11,10 @@ export const PROJECT_ROOT = process.cwd();
 /** 桌面版（Electron）通过环境变量把数据/下载目录放到用户目录，避免写入安装目录。 */
 export const DATA_DIR = process.env.BILIDOWN_DATA_DIR
   ? path.resolve(process.env.BILIDOWN_DATA_DIR)
-  : path.join(PROJECT_ROOT, DATA_DIR_NAME);
+  : path.join(/*turbopackIgnore: true*/ PROJECT_ROOT, DATA_DIR_NAME);
 export const DEFAULT_DOWNLOAD_DIR = process.env.BILIDOWN_DOWNLOAD_DIR
   ? path.resolve(process.env.BILIDOWN_DOWNLOAD_DIR)
-  : path.join(PROJECT_ROOT, DOWNLOAD_DIR_NAME);
+  : path.join(/*turbopackIgnore: true*/ PROJECT_ROOT, DOWNLOAD_DIR_NAME);
 export const SETTINGS_FILE = path.join(DATA_DIR, "settings.json");
 export const TASKS_FILE = path.join(DATA_DIR, "tasks.json");
 export const TMP_DIR_NAME = ".tmp";
@@ -23,7 +23,7 @@ export const TMP_DIR_NAME = ".tmp";
 export function resolveDownloadDir(configured: string | null | undefined): string {
   const value = (configured ?? "").trim();
   if (!value) return DEFAULT_DOWNLOAD_DIR;
-  return path.isAbsolute(value) ? path.normalize(value) : path.resolve(PROJECT_ROOT, value);
+  return path.isAbsolute(value) ? path.normalize(value) : path.resolve(/*turbopackIgnore: true*/ PROJECT_ROOT, value);
 }
 
 /** downloads/.tmp */

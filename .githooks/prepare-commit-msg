@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+SOURCE_FILE="$(git rev-parse --git-path BILIDOWN_COMMIT_SOURCE)"
+printf '%s' "${2:-}" > "$SOURCE_FILE"

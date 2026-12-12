@@ -22,6 +22,7 @@ const nextConfig: NextConfig = {
       "docs/**/*",
       "vendor/**/*",
       ".git/**/*",
+      ".githooks/**/*",
       ".workbuddy/**/*",
       ".open-next/**/*",
       ".wrangler/**/*",

@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+if [ "${SKIP_VERSION_BUMP:-}" = "1" ] || [ "${SKIP_VERSION_BUMP:-}" = "true" ]; then
+  exit 0
+fi
+ROOT="$(git rev-parse --show-toplevel)"
+exec node "$ROOT/scripts/bump-version.mjs" --hook "$1"
