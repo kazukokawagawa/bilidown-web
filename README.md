@@ -61,20 +61,17 @@ npm run electron:start
 # 冒烟测试：启动内嵌服务 + 窗口，校验页面渲染与 preload 桥接后自动退出
 npm run electron:smoke
 
-# 打包 Windows 便携版 exe（输出 release/bilidown-0.2.0-portable.exe，约 142MB）
+# 打包 Windows 便携版 exe（输出 release/bilidown-<version>-portable.exe）
 npm run electron:build
-
-# 打包 Arch Linux x86_64 安装包（输出 release/bilidown-0.2.0-1-x86_64.pkg.tar.zst）
-npm run electron:build:arch
 ```
 
-Arch Linux 安装生成的包（或使用 `packaging/arch/PKGBUILD` 本地构建）：
+Arch Linux 请直接在 Arch 环境下通过 `packaging/arch/PKGBUILD` 使用 `makepkg` 构建并安装（`bilidown-git`，使用系统 `electron44`，支持 `x86_64` 与 `aarch64`）：
 
 ```bash
-sudo pacman -U release/bilidown-0.2.0-1-x86_64.pkg.tar.zst
-# 或在 Arch Linux 本机源码目录中：
 cd packaging/arch && makepkg -si
 ```
+
+如需自定义 Electron 启动参数，可在 `~/.config/bilidown-flags.conf` 中逐行配置。
 
 ## 功能
 

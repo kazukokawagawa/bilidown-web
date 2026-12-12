@@ -1,89 +1,178 @@
 # Maintainer: bilidown-web contributors
-pkgname=bilidown
-pkgver=0.2.2
+
+pkgname=bilidown-git
+pkgver=0.0.0.r0.g0000000
 pkgrel=1
-pkgdesc="多平台视频下载器（支持哔哩哔哩、抖音、TikTok、YouTube 与 X）"
-arch=('x86_64')
-url="https://github.com/kazukokawagawa/bilidown-web"
-license=('custom')
+pkgdesc='多平台视频下载器（支持哔哩哔哩、抖音、TikTok、YouTube 与 X）'
+
+url='https://github.com/kazukokawagawa/bilidown-web'
+_branch='main'
+_electron_version='44.11.5'
+_electron_major="${_electron_version%%.*}"
+
+arch=('x86_64' 'aarch64')
+license=('LicenseRef-custom')
+
+case "$CARCH" in
+    x86_64)
+        _electron_arch='x64'
+        _app_out_dir='release/linux-unpacked'
+        ;;
+    aarch64)
+        _electron_arch='arm64'
+        _app_out_dir='release/linux-arm64-unpacked'
+        ;;
+    *)
+        printf '不支持的架构: %s\n' "$CARCH" >&2
+        exit 1
+        ;;
+esac
+
+provides=("bilidown=${pkgver}")
+conflicts=('bilidown')
+
 depends=(
-  'alsa-lib'
-  'at-spi2-core'
-  'gtk3'
-  'libdrm'
-  'libnotify'
-  'libxss'
-  'libxtst'
-  'mesa'
-  'nss'
-  'xdg-utils'
+    "electron${_electron_major}"
+    'hicolor-icon-theme'
 )
 optdepends=(
-  'ffmpeg: 服务端高速无损合并音视频、内嵌字幕与音频转码'
-  'yt-dlp: 支持 YouTube 与 X (Twitter) 视频解析与下载'
-  'libappindicator-gtk3: 系统托盘图标支持'
+    'ffmpeg: 服务端高速无损合并音视频、内嵌字幕与音频转码'
+    'yt-dlp: 支持 YouTube 与 X (Twitter) 视频解析与下载'
+    'xdg-utils: 打开外部链接与文件目录'
+    'libnotify: 桌面下载完成通知'
+    'libappindicator-gtk3: 系统托盘图标支持'
 )
-makedepends=('nodejs' 'npm')
-options=('!strip')
+makedepends=(
+    'git'
+    'nodejs'
+    'pnpm'
+)
 
-_repo_root="$(cd "${startdir}/../.." && pwd)"
+options=('!debug' '!strip')
+
+_source='bilidown-web-git'
+
+source=(
+    "${_source}::git+${url}.git#branch=${_branch}"
+    'bilidown.sh'
+    'shim.js'
+    'bilidown.desktop'
+)
+sha256sums=(); for _ in "${source[@]}"; do sha256sums+=('SKIP'); done
+
+pkgver() {
+    cd "$_source"
+
+    local upstream_version
+    upstream_version="$(node -p "require('./package.json').version")"
+
+    printf '%s.r%s.g%s' \
+        "${upstream_version//-/_}" \
+        "$(git rev-list --count HEAD)" \
+        "$(git rev-parse --short=7 HEAD)"
+}
+
+_setup_build_env() {
+    export PNPM_HOME="$srcdir/pnpm-home"
+    export npm_config_cache="$srcdir/npm-cache"
+    export XDG_CACHE_HOME="$srcdir/xdg-cache"
+
+    export ELECTRON_CACHE="$srcdir/electron-cache"
+    export ELECTRON_BUILDER_CACHE="$srcdir/electron-builder-cache"
+    export ELECTRON_SKIP_BINARY_DOWNLOAD=1
+
+    mkdir -p \
+        "$PNPM_HOME" \
+        "$npm_config_cache" \
+        "$XDG_CACHE_HOME" \
+        "$ELECTRON_CACHE" \
+        "$ELECTRON_BUILDER_CACHE"
+}
+
+prepare() {
+    _setup_build_env
+
+    cd "$_source"
+
+    local upstream_electron_version
+    upstream_electron_version="$(
+        node -p "require('./package.json').devDependencies.electron" \
+            | tr -d '^~'
+    )"
+    local upstream_electron_major="${upstream_electron_version%%.*}"
+
+    if [ "$upstream_electron_major" != "$_electron_major" ]; then
+        echo "Electron major version mismatch: $upstream_electron_major != $_electron_major" >&2
+        return 1
+    fi
+
+    sed -i -e "
+        s/@electron_major@/$_electron_major/g
+    " "$srcdir/bilidown.sh"
+
+    sed -i -e "
+        s|@pkgdesc@|${pkgdesc}|g
+    " "$srcdir/bilidown.desktop"
+
+    pnpm install \
+        --frozen-lockfile \
+        --ignore-scripts \
+        --store-dir "$srcdir/pnpm-store"
+}
 
 build() {
-  cd "${_repo_root}"
-  npm ci --no-audit --no-fund || npm install --no-audit --no-fund
-  npm run build
-  npx electron-builder --linux dir --x64
+    _setup_build_env
+
+    cd "$_source"
+
+    local electron_version
+    electron_version=$(<"/usr/lib/electron${_electron_major}/version")
+    electron_version=${electron_version#v}
+
+    node scripts/prepare-ffmpeg-wasm.mjs
+    pnpm run build
+    pnpm exec electron-builder \
+        --linux \
+        "--$_electron_arch" \
+        --dir \
+        --publish never \
+        -c.electronDist="/usr/lib/electron${_electron_major}" \
+        -c.electronVersion="$electron_version"
+
+    test -f "$_app_out_dir/resources/app.asar"
+    test -f "$_app_out_dir/resources/app/server.js"
+    test -d "$_app_out_dir/resources/app/node_modules"
+}
+
+check() {
+    cd "$_source"
+
+    env ELECTRON_RUN_AS_NODE=1 "/usr/lib/electron${_electron_major}/electron" -e \
+        "require.resolve('next', { paths: [process.argv[1]] })" \
+        "$PWD/$_app_out_dir/resources/app"
 }
 
 package() {
-  local unpacked="${_repo_root}/release/linux-unpacked"
+    cd "$_source"
 
-  install -dm755 "${pkgdir}/opt/bilidown"
-  cp -a "${unpacked}/." "${pkgdir}/opt/bilidown/"
+    install -Dm644 \
+        "$_app_out_dir/resources/app.asar" \
+        "$pkgdir/usr/lib/bilidown/app.asar"
 
-  # 清理可能混入的非 Linux 平台原生依赖
-  find "${pkgdir}/opt/bilidown" -iname "*sharp-win32*" -exec rm -rf {} + 2>/dev/null || true
-  find "${pkgdir}/opt/bilidown" -type f \( -iname "*.dll" -o -iname "*.exe" \) -delete
+    cp -a --no-preserve=ownership \
+        "$_app_out_dir/resources/app" \
+        "$pkgdir/usr/lib/bilidown/"
 
-  if [[ -f "${pkgdir}/opt/bilidown/chrome-sandbox" ]]; then
-    chmod 4755 "${pkgdir}/opt/bilidown/chrome-sandbox"
-  fi
-
-  install -dm755 "${pkgdir}/usr/bin"
-  cat > "${pkgdir}/usr/bin/bilidown" <<'EOF'
-#!/usr/bin/env bash
-set -euo pipefail
-
-XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
-FLAGS_FILE="${XDG_CONFIG_HOME}/bilidown-flags.conf"
-USER_FLAGS=()
-
-if [[ -f "${FLAGS_FILE}" ]]; then
-  while IFS= read -r line; do
-    line="${line%%#*}"
-    [[ -n "${line// }" ]] && USER_FLAGS+=(${line})
-  done < "${FLAGS_FILE}"
-fi
-
-exec /opt/bilidown/bilidown "${USER_FLAGS[@]}" "$@"
-EOF
-  chmod 755 "${pkgdir}/usr/bin/bilidown"
-
-  install -dm755 "${pkgdir}/usr/share/applications"
-  cat > "${pkgdir}/usr/share/applications/bilidown.desktop" <<'EOF'
-[Desktop Entry]
-Name=bilidown
-Comment=多平台视频下载器（哔哩哔哩、抖音、TikTok、YouTube、X）
-Exec=/usr/bin/bilidown %U
-Icon=bilidown
-Type=Application
-Terminal=false
-Categories=AudioVideo;Network;Utility;
-MimeType=x-scheme-handler/bilidown;
-StartupWMClass=bilidown
-EOF
-  chmod 644 "${pkgdir}/usr/share/applications/bilidown.desktop"
-
-  install -Dm644 "${_repo_root}/electron/assets/logo.png" \
-    "${pkgdir}/usr/share/icons/hicolor/256x256/apps/bilidown.png"
+    install -Dm755 \
+        "$srcdir/bilidown.sh" \
+        "$pkgdir/usr/bin/bilidown"
+    install -Dm644 \
+        "$srcdir/shim.js" \
+        "$pkgdir/usr/lib/bilidown/shim.js"
+    install -Dm644 \
+        "$srcdir/bilidown.desktop" \
+        "$pkgdir/usr/share/applications/bilidown.desktop"
+    install -Dm644 \
+        electron/assets/logo.png \
+        "$pkgdir/usr/share/icons/hicolor/256x256/apps/bilidown.png"
 }

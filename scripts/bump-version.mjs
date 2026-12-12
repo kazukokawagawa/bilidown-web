@@ -9,7 +9,6 @@ const VALID_BUMP_TYPES = new Set(["major", "minor", "patch"]);
 const MANAGED_FILES = [
   "package.json",
   "package-lock.json",
-  "packaging/arch/PKGBUILD",
   "src/lib/constants.ts",
 ];
 
@@ -156,24 +155,6 @@ export function updatePackageLockContent(content, nextVersion) {
   return updated;
 }
 
-export function updatePkgbuildContent(content, nextVersion) {
-  parseVersion(nextVersion);
-  const pattern = /^(pkgver=)([^\r\n]+)/m;
-  const match = pattern.exec(content);
-  if (!match) {
-    throw new Error("Could not locate pkgver= line in packaging/arch/PKGBUILD");
-  }
-  if (match[2].trim() === nextVersion) {
-    return content;
-  }
-  return (
-    content.slice(0, match.index) +
-    match[1] +
-    nextVersion +
-    content.slice(match.index + match[0].length)
-  );
-}
-
 export function updateConstantsContent(content, nextVersion) {
   parseVersion(nextVersion);
   const pattern = /^(export const APP_VERSION = ")([^"]+)(";)/m;
@@ -196,7 +177,6 @@ export function updateConstantsContent(content, nextVersion) {
 const FILE_UPDATERS = {
   "package.json": updatePackageJsonContent,
   "package-lock.json": updatePackageLockContent,
-  "packaging/arch/PKGBUILD": updatePkgbuildContent,
   "src/lib/constants.ts": updateConstantsContent,
 };
 

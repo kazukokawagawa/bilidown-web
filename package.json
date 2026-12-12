@@ -1,6 +1,6 @@
 {
   "name": "bilidown-web",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "private": true,
   "description": "bilidown - 多平台视频下载器（当前支持哔哩哔哩、抖音、TikTok、YouTube 与 X（Twitter））",
   "author": "bilidown-web contributors",
@@ -23,7 +23,6 @@
     "electron:pack": "npm run build && electron-builder --dir",
     "electron:pack:linux": "npm run build && electron-builder --linux dir --x64",
     "electron:build": "npm run build && electron-builder --win portable",
-    "electron:build:arch": "npm run electron:pack:linux && node scripts/build-arch-pkg.mjs",
     "start:standalone": "node scripts/start-standalone.mjs"
   },
   "dependencies": {

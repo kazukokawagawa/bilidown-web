@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=bilidown
+Comment=@pkgdesc@
+Exec=bilidown %U
+TryExec=bilidown
+Icon=bilidown
+Type=Application
+Terminal=false
+Categories=AudioVideo;Network;Utility;
+MimeType=x-scheme-handler/bilidown;
+StartupNotify=true
+StartupWMClass=bilidown

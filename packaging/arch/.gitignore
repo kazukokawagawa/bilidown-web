@@ -1,0 +1,8 @@
+/src/
+/pkg/
+
+# source
+/bilidown-web-git
+
+# packages
+/*.pkg.tar.*

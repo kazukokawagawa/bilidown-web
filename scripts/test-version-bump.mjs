@@ -14,7 +14,6 @@ import {
   updateConstantsContent,
   updatePackageJsonContent,
   updatePackageLockContent,
-  updatePkgbuildContent,
 } from "./bump-version.mjs";
 import { setupGitHooks } from "./setup-git-hooks.mjs";
 
@@ -81,10 +80,7 @@ describe("version bump unit helpers", () => {
     assert.equal(lockOut.includes("\r\n"), true);
   });
 
-  it("updates PKGBUILD and constants.ts cleanly", () => {
-    const pkgbuild = "pkgname=bilidown\npkgver=0.2.0\npkgrel=1\n";
-    assert.equal(updatePkgbuildContent(pkgbuild, "1.2.3"), "pkgname=bilidown\npkgver=1.2.3\npkgrel=1\n");
-
+  it("updates constants.ts cleanly", () => {
     const constants = 'export const APP_NAME = "bilidown";\nexport const APP_VERSION = "0.2.0";\n';
     assert.equal(
       updateConstantsContent(constants, "1.2.3"),
@@ -122,10 +118,8 @@ describe("git hook integration", () => {
   function readVersionsFromHead(cwd) {
     const pkg = JSON.parse(git(cwd, ["show", "HEAD:package.json"]));
     const lock = JSON.parse(git(cwd, ["show", "HEAD:package-lock.json"]));
-    const pkgbuild = git(cwd, ["show", "HEAD:packaging/arch/PKGBUILD"]);
     const constants = git(cwd, ["show", "HEAD:src/lib/constants.ts"]);
 
-    const pkgbuildMatch = /^pkgver=([^\r\n]+)/m.exec(pkgbuild);
     const constantsMatch = /^export const APP_VERSION = "([^"]+)";/m.exec(constants);
 
     return {
@@ -133,7 +127,6 @@ describe("git hook integration", () => {
       packageLockRoot: lock.version,
       packageLockEntry: lock.packages[""].version,
       packageLockNested: lock.packages["node_modules/other-pkg"].version,
-      pkgbuild: pkgbuildMatch?.[1],
       constants: constantsMatch?.[1],
     };
   }
@@ -144,7 +137,6 @@ describe("git hook integration", () => {
 
     fs.mkdirSync(path.join(dir, ".githooks"), { recursive: true });
     fs.mkdirSync(path.join(dir, "scripts"), { recursive: true });
-    fs.mkdirSync(path.join(dir, "packaging", "arch"), { recursive: true });
     fs.mkdirSync(path.join(dir, "src", "lib"), { recursive: true });
 
     fs.copyFileSync(
@@ -195,11 +187,6 @@ describe("git hook integration", () => {
       "utf8"
     );
     fs.writeFileSync(
-      path.join(dir, "packaging", "arch", "PKGBUILD"),
-      "pkgname=bilidown\npkgver=0.2.0\npkgrel=1\n",
-      "utf8"
-    );
-    fs.writeFileSync(
       path.join(dir, "src", "lib", "constants.ts"),
       'export const APP_NAME = "bilidown";\nexport const APP_VERSION = "0.2.0";\n',
       "utf8"
@@ -225,7 +212,6 @@ describe("git hook integration", () => {
       packageLockRoot: "0.2.0",
       packageLockEntry: "0.2.0",
       packageLockNested: "0.2.0",
-      pkgbuild: "0.2.0",
       constants: "0.2.0",
     });
     assert.equal(git(dir, ["status", "--porcelain"]).trim(), "");
@@ -239,15 +225,10 @@ describe("git hook integration", () => {
       packageLockRoot: "0.2.1",
       packageLockEntry: "0.2.1",
       packageLockNested: "0.2.0",
-      pkgbuild: "0.2.1",
       constants: "0.2.1",
     });
     assert.equal(git(dir, ["status", "--porcelain"]).trim(), "");
     assert.equal(fs.readFileSync(path.join(dir, "package.json"), "utf8").includes("\r\n"), true);
-    assert.equal(
-      fs.readFileSync(path.join(dir, "packaging", "arch", "PKGBUILD"), "utf8").includes("\r"),
-      false
-    );
     assert.equal(
       fs.readFileSync(path.join(dir, "src", "lib", "constants.ts"), "utf8").includes("\r"),
       false
@@ -266,7 +247,7 @@ describe("git hook integration", () => {
     git(dir, ["add", "notes.txt"]);
     git(dir, ["commit", "-m", "feat: breaking [major]"]);
     assert.equal(readVersionsFromHead(dir).packageJson, "1.0.0");
-    assert.equal(readVersionsFromHead(dir).pkgbuild, "1.0.0");
+    assert.equal(readVersionsFromHead(dir).constants, "1.0.0");
     assert.equal(git(dir, ["status", "--porcelain"]).trim(), "");
 
     // 5. --amend does not bump -> stays 1.0.0
