@@ -138,6 +138,16 @@ async function startEmbeddedServer() {
     BILIDOWN_DOWNLOAD_DIR: downloadDir,
   });
 
+  const stderrTail = [];
+  const pushErrorLine = (text) => {
+    for (const line of String(text).split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      stderrTail.push(trimmed);
+      if (stderrTail.length > 12) stderrTail.shift();
+    }
+  };
+
   serverProcess = spawn(process.execPath, [serverEntry], {
     cwd: appDir,
     env,
@@ -145,12 +155,29 @@ async function startEmbeddedServer() {
     windowsHide: true,
   });
   serverProcess.stdout.on("data", (chunk) => log("server:", chunk.toString().trim()));
-  serverProcess.stderr.on("data", (chunk) => log("server error:", chunk.toString().trim()));
+  serverProcess.stderr.on("data", (chunk) => {
+    const text = chunk.toString().trim();
+    if (text) log("server error:", text);
+    pushErrorLine(chunk);
+  });
+  serverProcess.on("error", (err) => {
+    const message = err && err.message ? err.message : String(err);
+    log("内置服务启动失败：" + message);
+    pushErrorLine(message);
+  });
   serverProcess.on("exit", (code) => {
     log("内置服务退出，code=" + code);
     serverProcess = null;
     if (!quitting) {
-      dialog.showErrorBox(APP_TITLE, "本地服务已退出（code " + code + "），应用即将关闭。");
+      quitting = true;
+      let detail = stderrTail.join("\n");
+      if (detail.length > 1200) detail = "..." + detail.slice(-1200);
+      const message =
+        "本地服务已退出（code " +
+        code +
+        "），应用即将关闭。" +
+        (detail ? "\n\n错误日志：\n" + detail : "");
+      dialog.showErrorBox(APP_TITLE, message);
       app.quit();
     }
   });

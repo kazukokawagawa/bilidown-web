@@ -10,8 +10,9 @@ export async function POST(_request: Request, context: { params: Promise<{ id: s
     const { id } = await context.params;
     const task = await getTaskManager().get(id);
     if (!task) throw new HttpError("任务不存在或已被删除", 404, "TASK_NOT_FOUND");
-    if (!task.filePath) throw new HttpError("任务尚未生成文件", 404, "TASK_FILE_NOT_READY");
-    return apiOk({ path: task.filePath });
+    const targetPath = task.filePath || task.savedFiles?.[0]?.filePath || null;
+    if (!targetPath) throw new HttpError("任务尚未生成文件", 404, "TASK_FILE_NOT_READY");
+    return apiOk({ path: targetPath });
   } catch (error) {
     return errorToResponse(error);
   }

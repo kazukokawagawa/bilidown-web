@@ -33,6 +33,7 @@ import { Card } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { FadeInImage } from "@/components/shared/motion";
 import { StatusBadge } from "@/components/shared/status-badge";
+import { useIsDesktop } from "@/hooks/use-desktop";
 import { api, getErrorMessage } from "@/lib/api-client";
 import { getDesktopBridge } from "@/lib/desktop";
 import { getTaskDownloadFiles, isSplitVideoTask } from "@/lib/download";
@@ -206,6 +207,7 @@ function taskBadges(task: DownloadTask): TaskBadge[] {
 
 export function TaskRow({ task, busy, browserFfmpegAvailable, browserFfmpegBytes, onAction }: TaskRowProps) {
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const isDesktop = useIsDesktop();
   const percent = taskPercent(task);
   const canPause = task.status === "queued" || task.status === "downloading";
   const canResume = task.status === "paused";
@@ -217,7 +219,8 @@ export function TaskRow({ task, busy, browserFfmpegAvailable, browserFfmpegBytes
   const canRetry = task.status === "error" || task.status === "cancelled";
   const canOpenFile = task.status === "completed";
   const selection = getDownloadSelection(task);
-  const downloadFiles = canOpenFile ? getTaskDownloadFiles(task) : [];
+  const downloadFiles = canOpenFile && !isDesktop ? getTaskDownloadFiles(task) : [];
+  const hasRevealTarget = Boolean(task.filePath || (task.savedFiles && task.savedFiles.length > 0));
   const totalSize = task.totalBytes > 0 ? task.totalBytes : task.fileSize ?? 0;
   // 服务端未合并（format=m4s）时才能单独取回音视频分片 / 在浏览器内合并
   const isSplitTask = isSplitVideoTask(task);
@@ -249,7 +252,11 @@ export function TaskRow({ task, busy, browserFfmpegAvailable, browserFfmpegBytes
       const data = await api.tasks.reveal(task.id);
       const desktop = getDesktopBridge();
       if (desktop) {
-        await desktop.showItemInFolder(data.path);
+        const result = await desktop.showItemInFolder(data.path);
+        if (result && !result.ok) {
+          toast.error(result.error || "无法定位文件");
+          return;
+        }
         toast.success("已在资源管理器中定位文件");
       } else {
         await navigator.clipboard.writeText(data.path);
@@ -462,16 +469,29 @@ export function TaskRow({ task, busy, browserFfmpegAvailable, browserFfmpegBytes
               </Button>
             </>
           ) : null}
-          {canOpenFile && task.filePath ? (
-            <Button
-              size="icon-sm"
-              variant="outline"
-              title="复制文件路径"
-              aria-label="复制文件路径"
-              onClick={() => void handleReveal()}
-            >
-              <FolderOpen className="h-4 w-4" />
-            </Button>
+          {canOpenFile && hasRevealTarget ? (
+            isDesktop ? (
+              <Button
+                size="sm"
+                variant="outline"
+                title="在资源管理器中定位文件"
+                aria-label="在资源管理器中定位文件"
+                onClick={() => void handleReveal()}
+              >
+                <FolderOpen className="h-4 w-4" />
+                定位文件
+              </Button>
+            ) : (
+              <Button
+                size="icon-sm"
+                variant="outline"
+                title="复制文件路径"
+                aria-label="复制文件路径"
+                onClick={() => void handleReveal()}
+              >
+                <FolderOpen className="h-4 w-4" />
+              </Button>
+            )
           ) : null}
           <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
             <AlertDialogTrigger asChild>
