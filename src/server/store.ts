@@ -20,7 +20,7 @@ const VALID_STATUSES: ReadonlyArray<TaskStatus> = [
   "cancelled",
 ];
 const VALID_CODECS: ReadonlyArray<Codec> = ["avc", "hevc", "av1"];
-const VALID_FORMATS: ReadonlyArray<DownloadTask["format"]> = ["mp4", "m4a", "m4s", "mkv", "flac", "srt", "xml", "ass"];
+const VALID_FORMATS: ReadonlyArray<DownloadTask["format"]> = ["mp4", "m4a", "m4s", "mkv", "webm", "flac", "srt", "xml", "ass"];
 
 interface StoreState {
   timer: ReturnType<typeof setTimeout> | null;
@@ -75,17 +75,38 @@ function normalizeSavedFiles(raw: unknown): SavedTaskFile[] {
   });
 }
 
+function normalizeSubtitleLangSelection(raw: unknown, enabled: boolean): string[] | null {
+  if (!enabled || !Array.isArray(raw)) return null;
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    if (/[\u0000-\u001f\u007f]/.test(item)) continue;
+    const trimmed = item.trim();
+    if (!trimmed || trimmed.length > 64 || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    result.push(trimmed);
+    if (result.length >= 100) break;
+  }
+  return result.length > 0 ? result : null;
+}
+
 /** 把磁盘上的任意条目规整成 DownloadTask；缺少关键字段的条目返回 null。 */
 export function normalizeTask(raw: unknown): DownloadTask | null {
   if (!isRecord(raw)) return null;
   const id = typeof raw.id === "string" && raw.id.trim() ? raw.id.trim() : "";
   const bvid = typeof raw.bvid === "string" && raw.bvid.trim() ? raw.bvid.trim() : "";
   // 抖音任务没有分P与弹幕 cid（为 0），不能按 B 站规则要求 cid > 0。
-  const source: VideoSource = raw.source === "douyin" ? "douyin" : raw.source === "tiktok" ? "tiktok" : "bilibili";
+  const source: VideoSource = raw.source === "twitter" ? "twitter" : raw.source === "youtube" ? "youtube" : raw.source === "douyin" ? "douyin" : raw.source === "tiktok" ? "tiktok" : "bilibili";
+  const isYouTube = source === "youtube";
+  const isTwitter = source === "twitter";
   const isDouyin = source === "douyin";
   const isTikTok = source === "tiktok";
+  const isExternalVideo = isYouTube || isTwitter || isDouyin || isTikTok;
   const cid = Math.max(0, Math.trunc(num(raw.cid, 0)));
-  if (!id || !bvid || (!isDouyin && !isTikTok && cid <= 0)) return null;
+  if (!id || !bvid || (!isExternalVideo && cid <= 0)) return null;
+  if (isYouTube && !/^[A-Za-z0-9_-]{11}$/.test(bvid)) return null;
+  if (isTwitter && !/^\d{1,25}$/.test(bvid)) return null;
 
   const codec = VALID_CODECS.includes(raw.codec as Codec) ? (raw.codec as Codec) : "avc";
   const status = VALID_STATUSES.includes(raw.status as TaskStatus) ? (raw.status as TaskStatus) : "error";
@@ -115,6 +136,10 @@ export function normalizeTask(raw: unknown): DownloadTask | null {
     upName: str(raw.upName, ""),
     qn: num(raw.qn, 16),
     qualityName: str(raw.qualityName, ""),
+    ytDlpFormatId: typeof raw.ytDlpFormatId === "string" && /^[A-Za-z0-9._-]{1,80}(?:\+[A-Za-z0-9._-]{1,80})?$/.test(raw.ytDlpFormatId)
+      ? raw.ytDlpFormatId
+      : null,
+    youtubeContainer: raw.youtubeContainer === "mkv" ? "mkv" : "mp4",
     audioQualityId: audioQualityId(raw.audioQualityId),
     audioQualityName: str(raw.audioQualityName, ""),
     codec,
@@ -136,12 +161,13 @@ export function normalizeTask(raw: unknown): DownloadTask | null {
     finishedAt: nullableNum(raw.finishedAt),
     sourceUrl: str(
       raw.sourceUrl,
-      isDouyin ? "https://www.douyin.com/video/" + bvid : isTikTok ? "https://www.tiktok.com/video/" + bvid : "https://www.bilibili.com/video/" + bvid,
+      isDouyin ? "https://www.douyin.com/video/" + bvid : isTikTok ? "https://www.tiktok.com/video/" + bvid : isYouTube ? "https://www.youtube.com/watch?v=" + bvid : isTwitter ? "https://x.com/i/status/" + bvid : "https://www.bilibili.com/video/" + bvid,
     ),
     ...selection,
     audioOnly: !selection.downloadVideo && selection.saveAudio,
     savedFiles: normalizeSavedFiles(raw.savedFiles),
     embedSubtitles: selection.downloadVideo && raw.embedSubtitles === true,
+    subtitleLangs: normalizeSubtitleLangSelection(raw.subtitleLangs, selection.saveSubtitles && source === "bilibili"),
     subtitleCount: Math.max(0, Math.trunc(num(raw.subtitleCount, 0))),
     listTitle: nullableStr(raw.listTitle),
     listIndex: (() => {

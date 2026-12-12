@@ -11,6 +11,7 @@ import type {
   SearchResponse,
   SettingsResponse,
   StreamsResponse,
+  SubtitlesResponse,
   SuggestResponse,
   SystemInfo,
   TaskAction,
@@ -101,6 +102,15 @@ export const api = {
       ),
     search: (params: { keyword: string; type: "video" | "user"; page?: number; order?: string }) =>
       request<SearchResponse>("/api/bili/search" + qs(params)),
+    subtitles: (params: { aid?: number; bvid?: string; cid: number }) =>
+      request<SubtitlesResponse>(
+        "/api/bili/subtitles" +
+          qs({
+            aid: params.aid && params.aid > 0 ? params.aid : undefined,
+            bvid: params.bvid,
+            cid: params.cid,
+          }),
+      ),
     suggest: (term: string) => request<SuggestResponse>("/api/bili/suggest" + qs({ term })),
     nav: () => request<NavResponse>("/api/bili/nav"),
     qrcode: () => request<LoginQrcodeResponse>("/api/bili/login/qrcode", { method: "POST" }),

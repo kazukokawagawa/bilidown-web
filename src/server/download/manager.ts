@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { AUDIO_QUALITY_LABELS, QUALITY_LABELS } from "@/lib/constants";
 import { getDownloadSelection, hasDownloadSelection } from "@/lib/download-selection";
+import { normalizeSubtitleLangs } from "@/lib/subtitle-selection";
 import type { CreateTaskInput, DownloadTask, TaskAction, TaskStatus } from "@/lib/types";
 
 import { publishTaskEvent } from "../events";
@@ -60,8 +61,13 @@ function errorMessage(error: unknown): string {
 
 function taskKey(task: DownloadTask): string {
   const selection = getDownloadSelection(task);
-  return [task.bvid, task.cid, task.page, selection.downloadVideo, selection.saveAudio,
-    selection.saveSubtitles, selection.saveDanmaku, task.embedSubtitles, task.embedDanmaku].join(":");
+  const subtitleKey =
+    selection.saveSubtitles && (task.source ?? "bilibili") === "bilibili" && task.subtitleLangs?.length
+      ? JSON.stringify([...normalizeSubtitleLangs(task.subtitleLangs)].sort())
+      : "";
+  return [task.source ?? "bilibili", task.bvid, task.cid, task.page, selection.downloadVideo, selection.saveAudio,
+    selection.saveSubtitles, selection.saveDanmaku, task.embedSubtitles, task.embedDanmaku,
+    task.source === "youtube" ? task.ytDlpFormatId ?? task.qn : "", subtitleKey].join(":");
 }
 
 /** 规整创建任务时的音频质量 id：合法正整数保留，其余（0/缺省/非法）按自动处理。 */
@@ -149,8 +155,17 @@ export class TaskManager {
     if (!hasDownloadSelection(selection)) {
       throw new TaskManagerError("请至少选择一种保存内容", 400, "EMPTY_DOWNLOAD_SELECTION");
     }
+    const source = input.source ?? "bilibili";
+    let subtitleLangs: string[] | null = null;
+    if (selection.saveSubtitles && source === "bilibili" && Array.isArray(input.subtitleLangs)) {
+      subtitleLangs = normalizeSubtitleLangs(input.subtitleLangs);
+      if (subtitleLangs.length === 0) {
+        throw new TaskManagerError("请至少选择一条要下载的字幕", 400, "EMPTY_SUBTITLE_SELECTION");
+      }
+    }
     const audioOnly = !selection.downloadVideo && selection.saveAudio;
     const audioQualityId = normalizeAudioQualityId(input.audioQualityId);
+    const youtubeContainer = input.source === "youtube" && input.youtubeContainer === "mkv" ? "mkv" : "mp4";
     const task: DownloadTask = {
       id: randomUUID(),
       source: input.source ?? "bilibili",
@@ -164,11 +179,13 @@ export class TaskManager {
       upName: input.upName,
       qn: input.qn,
       qualityName: input.qualityName?.trim() || QUALITY_LABELS[input.qn] || "清晰度 " + input.qn,
+      ytDlpFormatId: input.ytDlpFormatId ?? null,
+      youtubeContainer,
       codec: input.codec,
       audioQualityId,
       audioQualityName: audioQualityLabel(audioQualityId),
       // 仅音频：30251（Hi-Res 无损）最终为 FLAC 容器，其余为 M4A；worker 解析后会写回真实值
-      format: selection.downloadVideo ? "mp4" : audioOnly ? (audioQualityId === 30251 ? "flac" : "m4a") : selection.saveSubtitles ? "srt" : "xml",
+      format: selection.downloadVideo ? (input.source === "youtube" ? youtubeContainer : "mp4") : audioOnly ? (audioQualityId === 30251 ? "flac" : "m4a") : selection.saveSubtitles ? "srt" : "xml",
       status: "queued",
       progress: 0,
       downloadedBytes: 0,
@@ -189,6 +206,7 @@ export class TaskManager {
       audioOnly,
       savedFiles: [],
       embedSubtitles: Boolean(input.embedSubtitles) && selection.downloadVideo,
+      subtitleLangs,
       subtitleCount: 0,
       listTitle: input.listTitle && input.listTitle.trim() ? input.listTitle.trim() : null,
       listIndex:

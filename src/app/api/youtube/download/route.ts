@@ -16,7 +16,7 @@ export async function GET(request: Request) {
     const binary = resolveYtDlpCommand(settings.ytDlpPath);
     const url = `https://www.youtube.com/watch?v=${id}`;
     const child = spawn(binary, [
-      "--no-playlist", "--no-warnings", "--no-progress", "--quiet",
+      "--ignore-config", "--no-playlist", "--no-warnings", "--no-progress", "--quiet",
       "--format", "best[ext=mp4]/best", "--merge-output-format", "mp4", "--output", "-", "--", url,
     ], { shell: false, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
     let stderr = "";

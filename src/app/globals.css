@@ -323,6 +323,21 @@
   }
 }
 
+@keyframes bd-progress-indeterminate {
+  from {
+    transform: translateX(-110%);
+  }
+  to {
+    transform: translateX(310%);
+  }
+}
+
+.progress-indeterminate {
+  width: 35% !important;
+  flex: none !important;
+  animation: bd-progress-indeterminate 1.2s ease-in-out infinite;
+}
+
 @keyframes bd-shake {
   0%,
   100% {
@@ -547,9 +562,13 @@
   .skeleton::after,
   .live-dot::after,
   .progress-active,
+  .progress-indeterminate,
   .group:hover .wiggle-on-hover,
   [data-slot="checkbox"][data-state="checked"] [data-slot="checkbox-indicator"] {
     animation: none !important;
+  }
+  .progress-indeterminate {
+    transform: translateX(0) !important;
   }
   .hover-lift,
   .hover-lift:hover,

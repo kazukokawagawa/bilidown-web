@@ -32,7 +32,9 @@ function contentTypeFor(fileName: string): string {
   if (ext === ".flac") return "audio/flac";
   if (ext === ".m4s") return "application/octet-stream";
   if (ext === ".mkv") return "video/x-matroska";
+  if (ext === ".webm") return "video/webm";
   if (ext === ".srt") return "application/x-subrip; charset=utf-8";
+  if (ext === ".vtt") return "text/vtt; charset=utf-8";
   if (ext === ".xml") return "application/xml; charset=utf-8";
   if (ext === ".ass") return "text/x-ssa; charset=utf-8";
   return "application/octet-stream";

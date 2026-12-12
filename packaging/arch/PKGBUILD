@@ -1,0 +1,89 @@
+# Maintainer: bilidown-web contributors
+pkgname=bilidown
+pkgver=0.2.0
+pkgrel=1
+pkgdesc="多平台视频下载器（支持哔哩哔哩、抖音、TikTok、YouTube 与 X）"
+arch=('x86_64')
+url="https://github.com/kazukokawagawa/bilidown-web"
+license=('custom')
+depends=(
+  'alsa-lib'
+  'at-spi2-core'
+  'gtk3'
+  'libdrm'
+  'libnotify'
+  'libxss'
+  'libxtst'
+  'mesa'
+  'nss'
+  'xdg-utils'
+)
+optdepends=(
+  'ffmpeg: 服务端高速无损合并音视频、内嵌字幕与音频转码'
+  'yt-dlp: 支持 YouTube 与 X (Twitter) 视频解析与下载'
+  'libappindicator-gtk3: 系统托盘图标支持'
+)
+makedepends=('nodejs' 'npm')
+options=('!strip')
+
+_repo_root="$(cd "${startdir}/../.." && pwd)"
+
+build() {
+  cd "${_repo_root}"
+  npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+  npm run build
+  npx electron-builder --linux dir --x64
+}
+
+package() {
+  local unpacked="${_repo_root}/release/linux-unpacked"
+
+  install -dm755 "${pkgdir}/opt/bilidown"
+  cp -a "${unpacked}/." "${pkgdir}/opt/bilidown/"
+
+  # 清理可能混入的非 Linux 平台原生依赖
+  find "${pkgdir}/opt/bilidown" -iname "*sharp-win32*" -exec rm -rf {} + 2>/dev/null || true
+  find "${pkgdir}/opt/bilidown" -type f \( -iname "*.dll" -o -iname "*.exe" \) -delete
+
+  if [[ -f "${pkgdir}/opt/bilidown/chrome-sandbox" ]]; then
+    chmod 4755 "${pkgdir}/opt/bilidown/chrome-sandbox"
+  fi
+
+  install -dm755 "${pkgdir}/usr/bin"
+  cat > "${pkgdir}/usr/bin/bilidown" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+FLAGS_FILE="${XDG_CONFIG_HOME}/bilidown-flags.conf"
+USER_FLAGS=()
+
+if [[ -f "${FLAGS_FILE}" ]]; then
+  while IFS= read -r line; do
+    line="${line%%#*}"
+    [[ -n "${line// }" ]] && USER_FLAGS+=(${line})
+  done < "${FLAGS_FILE}"
+fi
+
+exec /opt/bilidown/bilidown "${USER_FLAGS[@]}" "$@"
+EOF
+  chmod 755 "${pkgdir}/usr/bin/bilidown"
+
+  install -dm755 "${pkgdir}/usr/share/applications"
+  cat > "${pkgdir}/usr/share/applications/bilidown.desktop" <<'EOF'
+[Desktop Entry]
+Name=bilidown
+Comment=多平台视频下载器（哔哩哔哩、抖音、TikTok、YouTube、X）
+Exec=/usr/bin/bilidown %U
+Icon=bilidown
+Type=Application
+Terminal=false
+Categories=AudioVideo;Network;Utility;
+MimeType=x-scheme-handler/bilidown;
+StartupWMClass=bilidown
+EOF
+  chmod 644 "${pkgdir}/usr/share/applications/bilidown.desktop"
+
+  install -Dm644 "${_repo_root}/electron/assets/logo.png" \
+    "${pkgdir}/usr/share/icons/hicolor/256x256/apps/bilidown.png"
+}

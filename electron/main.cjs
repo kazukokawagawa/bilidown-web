@@ -52,6 +52,13 @@ function getAsset(name) {
   return null;
 }
 
+function getAppIcon() {
+  if (process.platform === "win32") {
+    return getAsset("logo.ico") || getAsset("logo.png");
+  }
+  return getAsset("logo.png") || getAsset("logo.ico");
+}
+
 function getFreePort() {
   return new Promise((resolve, reject) => {
     const server = net.createServer();
@@ -165,7 +172,7 @@ async function resolveAppUrl() {
 }
 
 async function createWindow() {
-  const icon = getAsset("logo.ico");
+  const icon = getAppIcon();
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 840,
@@ -258,7 +265,7 @@ async function createWindow() {
 function setTrayEnabled(enabled) {
   trayEnabled = Boolean(enabled);
   if (trayEnabled && !tray) {
-    const iconPath = getAsset("logo.ico");
+    const iconPath = getAppIcon();
     if (!iconPath) return { enabled: false };
     let image = nativeImage.createFromPath(iconPath);
     if (!image.isEmpty()) image = image.resize({ width: 16, height: 16 });
@@ -385,7 +392,7 @@ function registerIpc() {
     if (!Notification.isSupported()) return { ok: false };
     const title = (payload && payload.title) || APP_TITLE;
     const body = (payload && payload.body) || "";
-    const notification = new Notification({ title, body, icon: getAsset("logo.ico") || undefined });
+    const notification = new Notification({ title, body, icon: getAppIcon() || undefined });
     notification.on("click", focusMainWindow);
     notification.show();
     return { ok: true };
@@ -409,7 +416,11 @@ function registerIpc() {
     } else if (process.platform === "darwin") {
       spawn("osascript", ["-e", 'tell app "System Events" to shut down'], { detached: true, stdio: "ignore" }).unref();
     } else {
-      spawn("shutdown", ["-h", "now"], { detached: true, stdio: "ignore" }).unref();
+      const child = spawn("systemctl", ["poweroff"], { detached: true, stdio: "ignore" });
+      child.once("error", () => {
+        spawn("shutdown", ["-h", "now"], { detached: true, stdio: "ignore" }).unref();
+      });
+      child.unref();
     }
     return { confirmed: true, shutdown: true };
   });

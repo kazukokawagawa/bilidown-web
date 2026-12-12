@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { FileHandle } from "node:fs/promises";
@@ -17,6 +18,7 @@ import {
 } from "../ffmpeg";
 import { ensureDir, resolveDownloadDir, taskTempDir } from "../paths";
 import { getSettings } from "../settings";
+import { resolveYtDlpCommand } from "../youtube/yt-dlp";
 import { prepareAudioOutput } from "./audio";
 import { planOutputPath, type NamingContext, type OutputExtension } from "./naming";
 import { prepareTaskResources, saveOutputFile, saveResourceFile } from "./resources";
@@ -525,6 +527,425 @@ async function downloadMediaFile(options: DownloadFileOptions): Promise<{ bytes:
   throw new Error(options.label + "下载失败：" + errorMessage(lastError));
 }
 
+const YOUTUBE_FORMAT_ID_PATTERN = /^[A-Za-z0-9._-]{1,80}(?:\+[A-Za-z0-9._-]{1,80})?$/;
+
+/** Download optional captions separately so a subtitle HTTP 429 never discards the media file. */
+async function downloadYoutubeSubtitles(options: {
+  videoId: string;
+  outputTemplate: string;
+  ytDlpPath: string | null;
+  signal: AbortSignal;
+}): Promise<{ exitCode: number | null; stderr: string }> {
+  const { videoId, outputTemplate, ytDlpPath, signal } = options;
+  const args = [
+    "--ignore-config", "--no-playlist", "--no-warnings", "--no-color", "--no-progress",
+    "--skip-download", "--no-simulate", "--write-subs", "--write-auto-subs", "--sub-langs", "all",
+    "--sub-format", "srt/vtt/best", "--output", outputTemplate, "--", "https://www.youtube.com/watch?v=" + videoId,
+  ];
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new Error("任务已暂停或取消"));
+      return;
+    }
+
+    const child = spawn(resolveYtDlpCommand(ytDlpPath), args, {
+      shell: false, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
+    });
+    let settled = false;
+    let stderr = "";
+    const cleanup = () => signal.removeEventListener("abort", onAbort);
+    const finish = (error?: Error, result?: { exitCode: number | null; stderr: string }) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (error) reject(error);
+      else resolve(result ?? { exitCode: null, stderr });
+    };
+    const onAbort = () => child.kill("SIGTERM");
+    signal.addEventListener("abort", onAbort, { once: true });
+    child.stdout?.resume();
+    child.stderr?.setEncoding("utf8");
+    child.stderr?.on("data", (chunk: string) => { stderr = (stderr + chunk).slice(-8000); });
+    child.once("error", (error: NodeJS.ErrnoException) => {
+      finish(new Error(error.code === "ENOENT" ? "未检测到 yt-dlp" : "无法启动 yt-dlp：" + error.message));
+    });
+    child.once("close", (code) => {
+      if (signal.aborted) return finish(new Error("任务已暂停或取消"));
+      finish(undefined, { exitCode: code, stderr });
+    });
+  });
+}
+
+/** YouTube 队列使用 yt-dlp 精确格式 ID，并保留用户选择的容器、音频模式和字幕。 */
+async function executeYoutubeTask(options: {
+  task: DownloadTask;
+  settings: Awaited<ReturnType<typeof getSettings>>;
+  downloadDir: string;
+  tmpDir: string;
+  signal: AbortSignal;
+  patch: (patch: Partial<DownloadTask>) => void;
+}): Promise<WorkerResult> {
+  const { task, settings, downloadDir, tmpDir, signal, patch } = options;
+  if (!/^[A-Za-z0-9_-]{11}$/.test(task.bvid)) throw new Error("YouTube 视频 ID 格式无效");
+  if (task.downloadVideo === task.saveAudio || task.saveDanmaku) {
+    throw new Error("YouTube 请选择视频或仅音频，并且不能同时开启两种模式");
+  }
+  const audioOnly = task.saveAudio && !task.downloadVideo;
+  const formatId = task.ytDlpFormatId ?? "";
+  if (!YOUTUBE_FORMAT_ID_PATTERN.test(formatId)) throw new Error("YouTube 清晰度或音频格式信息已失效，请重新解析后重试");
+  const container: "mp4" | "mkv" = task.youtubeContainer === "mkv" ? "mkv" : "mp4";
+  const mediaExtension: ".m4a" | ".mp4" | ".mkv" = audioOnly ? ".m4a" : container === "mkv" ? ".mkv" : ".mp4";
+  const mediaFormat: DownloadTask["format"] = audioOnly ? "m4a" : container;
+  const requiresFfmpeg = !audioOnly && (formatId.includes("+") || container === "mkv");
+
+  if (requiresFfmpeg) {
+    if (!settings.mergeWithFfmpeg) throw new Error("所选 YouTube 清晰度或 MKV 容器需要合并；请在设置中开启 FFmpeg 合并");
+    if (!(await detectFfmpeg(settings.ffmpegPath)).available) {
+      throw new Error("所选 YouTube 清晰度或 MKV 容器需要 FFmpeg；请在设置中配置可用的 FFmpeg 路径");
+    }
+  }
+  throwIfAborted(signal);
+
+  const outputTemplate = path.join(tmpDir, "youtube.%(ext)s");
+  const args = [
+    "--ignore-config", "--no-playlist", "--no-warnings", "--no-color", "--newline", "--progress", "--no-simulate",
+    "--format", formatId,
+  ];
+  if (!audioOnly) {
+    args.push("--merge-output-format", container);
+    // 单文件源也需要显式 remux，确保用户选的容器得到遵守；分轨 MKV 用两项确保兼容。
+    if (!formatId.includes("+") || container === "mkv") args.push("--remux-video", container);
+  }
+  args.push(
+    "--progress-template", "download:__BILIDOWN_PROGRESS__%(progress.filename)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s",
+    "--print", "after_move:__BILIDOWN_FILE__%(filepath)s",
+    "--output", outputTemplate,
+  );
+  const ffmpegPath = settings.ffmpegPath.trim();
+  if (requiresFfmpeg && ffmpegPath && /[\\/]/.test(ffmpegPath)) args.push("--ffmpeg-location", ffmpegPath);
+  args.push("--", "https://www.youtube.com/watch?v=" + task.bvid);
+
+  let resolvedOutput: string | null = null;
+  let stderrTail = "";
+  const progressByFile = new Map<string, { downloaded: number; total: number }>();
+  const handleLine = (line: string) => {
+    const progressPrefix = "__BILIDOWN_PROGRESS__";
+    const filePrefix = "__BILIDOWN_FILE__";
+    if (line.startsWith(progressPrefix)) {
+      const [fileName, downloadedText, totalText] = line.slice(progressPrefix.length).split("|", 3);
+      const downloaded = Number(downloadedText);
+      const total = Number(totalText);
+      if (fileName && Number.isFinite(downloaded) && downloaded >= 0) {
+        const previous = progressByFile.get(fileName);
+        const safeTotal = Number.isFinite(total) && total > 0 ? total : previous?.total ?? 0;
+        progressByFile.set(fileName, { downloaded, total: safeTotal });
+        const downloadedBytes = [...progressByFile.values()].reduce((sum, part) => sum + part.downloaded, 0);
+        const estimatedTotal = [...progressByFile.values()].reduce((sum, part) => sum + part.total, 0);
+        const expectedFiles = !audioOnly && formatId.includes("+") ? 2 : 1;
+        const everyFileHasTotal = progressByFile.size >= expectedFiles && [...progressByFile.values()].every((part) => part.total > 0);
+        const totalBytes = everyFileHasTotal ? Math.max(estimatedTotal, downloadedBytes) : 0;
+        patch({ downloadedBytes, totalBytes, progress: totalBytes > 0 ? Math.min(99, (downloadedBytes / totalBytes) * 100) : 0 });
+      }
+    } else if (line.startsWith(filePrefix)) {
+      const printed = line.slice(filePrefix.length).trim();
+      if (path.extname(printed).toLowerCase() === mediaExtension) resolvedOutput = printed;
+    }
+  };
+
+  await new Promise<void>((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new Error("任务已暂停或取消"));
+      return;
+    }
+    const command = resolveYtDlpCommand(settings.ytDlpPath);
+    const child = spawn(command, args, { shell: false, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+    let settled = false;
+    let stdoutBuffer = "";
+    let stderrBuffer = "";
+    const cleanup = () => signal.removeEventListener("abort", onAbort);
+    const finish = (error?: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (error) reject(error);
+      else resolve();
+    };
+    const consume = (buffer: string, chunk: string, stream: "stdout" | "stderr") => {
+      const combined = buffer + chunk;
+      const lines = combined.split(/\r?\n/);
+      const remainder = lines.pop() ?? "";
+      for (const line of lines) {
+        if (stream === "stderr") stderrTail = (stderrTail + line + "\n").slice(-8000);
+        handleLine(line.trim());
+      }
+      return remainder;
+    };
+    const onAbort = () => child.kill("SIGTERM");
+    signal.addEventListener("abort", onAbort, { once: true });
+    child.stdout?.setEncoding("utf8");
+    child.stderr?.setEncoding("utf8");
+    child.stdout?.on("data", (chunk: string) => { stdoutBuffer = consume(stdoutBuffer, chunk, "stdout"); });
+    child.stderr?.on("data", (chunk: string) => { stderrBuffer = consume(stderrBuffer, chunk, "stderr"); });
+    child.once("error", (error: NodeJS.ErrnoException) => {
+      const message = error.code === "ENOENT"
+        ? "未检测到 yt-dlp。请在设置页填写可执行文件路径，或设置 YT_DLP_PATH 环境变量"
+        : "无法启动 yt-dlp：" + error.message;
+      finish(new Error(message));
+    });
+    child.once("close", (code) => {
+      if (stdoutBuffer) handleLine(stdoutBuffer.trim());
+      if (stderrBuffer) {
+        stderrTail = (stderrTail + stderrBuffer).slice(-8000);
+        handleLine(stderrBuffer.trim());
+      }
+      if (signal.aborted) return finish(new Error("任务已暂停或取消"));
+      if (code !== 0) {
+        const detail = stderrTail.trim().split(/\r?\n/).slice(-3).join("；");
+        if (/requested format is not available/i.test(stderrTail)) {
+          const selection = audioOnly ? "音频格式" : String(task.qn) + "p 清晰度";
+          return finish(new Error("YouTube 当前已无法提供所选 " + selection + "，请回到解析页重新加载格式列表后重试"));
+        }
+        return finish(new Error(detail ? "YouTube 下载失败：" + detail : "yt-dlp 下载失败（退出码 " + String(code) + "）"));
+      }
+      finish();
+    });
+  });
+  throwIfAborted(signal);
+
+  const expectedDir = path.resolve(tmpDir);
+  const candidate = path.resolve(/*turbopackIgnore: true*/ resolvedOutput || path.join(tmpDir, "youtube" + mediaExtension));
+  const relative = path.relative(expectedDir, candidate);
+  if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) throw new Error("yt-dlp 返回了无效的临时文件路径");
+  if (path.extname(candidate).toLowerCase() !== mediaExtension) throw new Error("所选 YouTube 格式未能输出为 " + mediaExtension.slice(1).toUpperCase());
+  if (await fileSize(candidate) <= 0) throw new Error("YouTube 下载完成但媒体文件为空");
+
+  const namingContext = {
+    title: task.title,
+    partTitle: task.partTitle,
+    bvid: task.bvid,
+    cid: task.cid,
+    page: task.page,
+    qualityName: task.qualityName,
+    upName: task.upName,
+  };
+  const plan = planOutputPath({ downloadDir, namingTemplate: settings.namingTemplate, context: namingContext, extension: mediaExtension });
+  const file = await saveOutputFile(candidate, plan.dir, plan.fileName, signal);
+  const savedFiles: SavedTaskFile[] = [];
+  const warnings: string[] = [];
+  let subtitleWarningAdded = false;
+
+  if (task.saveSubtitles) {
+    let subtitleStderr = "";
+    let subtitleExitCode: number | null = null;
+    let subtitleRunError: string | null = null;
+    try {
+      const subtitleResult = await downloadYoutubeSubtitles({
+        videoId: task.bvid,
+        outputTemplate,
+        ytDlpPath: settings.ytDlpPath,
+        signal,
+      });
+      subtitleStderr = subtitleResult.stderr;
+      subtitleExitCode = subtitleResult.exitCode;
+    } catch (error) {
+      throwIfAborted(signal);
+      subtitleRunError = errorMessage(error);
+    }
+
+    const subtitleRateLimited = /HTTP\s+Error\s+429|Too Many Requests/i.test(subtitleStderr + "\n" + (subtitleRunError ?? ""));
+    if (subtitleRateLimited) {
+      warnings.push("视频已下载，但 YouTube 字幕请求被限流（HTTP 429）；稍后重试字幕。");
+      subtitleWarningAdded = true;
+    } else if (subtitleRunError) {
+      warnings.push("视频已下载，但字幕下载失败：" + subtitleRunError);
+      subtitleWarningAdded = true;
+    } else if (subtitleExitCode !== 0) {
+      const detail = subtitleStderr.trim().split(/\r?\n/).slice(-3).join("；");
+      warnings.push(detail ? "视频已下载，但字幕下载失败：" + detail : "视频已下载，但字幕下载失败（yt-dlp 退出码 " + String(subtitleExitCode) + "）");
+      subtitleWarningAdded = true;
+    }
+
+    try {
+      const entries = await fs.readdir(tmpDir, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isFile() || !/^youtube(?:\..+)?\.(?:srt|vtt)$/i.test(entry.name)) continue;
+        throwIfAborted(signal);
+        const extension = path.extname(entry.name).toLowerCase() as ".srt" | ".vtt";
+        const stem = path.basename(entry.name, extension);
+        const language = stem.startsWith("youtube.") ? stem.slice("youtube.".length) : "subtitle";
+        const subtitlePath = path.join(tmpDir, entry.name);
+        if (await fileSize(subtitlePath) <= 0) continue;
+        const subtitlePlan = planOutputPath({
+          downloadDir,
+          namingTemplate: settings.namingTemplate,
+          context: namingContext,
+          extension,
+          fileNameBase: task.title + "." + language,
+        });
+        const subtitleFile = await saveOutputFile(subtitlePath, subtitlePlan.dir, subtitlePlan.fileName, signal);
+        savedFiles.push({ kind: "subtitle", ...subtitleFile });
+      }
+      if (savedFiles.length === 0 && !subtitleWarningAdded) warnings.push("该视频没有可下载的字幕");
+    } catch (error) {
+      throwIfAborted(signal);
+      warnings.push("字幕文件保存失败：" + errorMessage(error));
+    }
+  }
+
+  await cleanupTaskTemp(downloadDir, task.id);
+  throwIfAborted(signal);
+  return {
+    status: "completed",
+    error: warnings.length ? warnings.join("；") : null,
+    ...file,
+    format: mediaFormat,
+    savedFiles,
+    qn: audioOnly ? 0 : task.qn,
+    qualityName: task.qualityName,
+    codec: task.codec,
+    audioQualityId: 0,
+    audioQualityName: audioOnly ? "M4A 音频" : "YouTube 原音轨",
+  };
+}
+
+/** X（Twitter）任务使用 yt-dlp 下载到任务临时目录，再纳入统一队列文件管理。 */
+async function executeTwitterTask(options: {
+  task: DownloadTask;
+  settings: Awaited<ReturnType<typeof getSettings>>;
+  downloadDir: string;
+  tmpDir: string;
+  signal: AbortSignal;
+  patch: (patch: Partial<DownloadTask>) => void;
+}): Promise<WorkerResult> {
+  const { task, settings, downloadDir, tmpDir, signal, patch } = options;
+  if (!/^\d{1,25}$/.test(task.bvid)) throw new Error("X（Twitter）视频 ID 格式无效");
+  if (!task.downloadVideo || task.saveAudio || task.saveSubtitles || task.saveDanmaku) {
+    throw new Error("X（Twitter）队列目前只支持下载视频");
+  }
+  throwIfAborted(signal);
+
+  const outputTemplate = path.join(tmpDir, "twitter.%(ext)s");
+  const args = [
+    "--ignore-config", "--no-playlist", "--no-warnings", "--no-color", "--newline", "--progress", "--no-simulate",
+    "--format", "best[ext=mp4]/best",
+    "--progress-template", "download:__BILIDOWN_PROGRESS__%(progress.filename)s|%(progress.downloaded_bytes)s|%(progress.total_bytes_estimate)s",
+    "--print", "after_move:__BILIDOWN_FILE__%(filepath)s",
+    "--output", outputTemplate,
+    "--", "https://x.com/i/status/" + task.bvid,
+  ];
+  let resolvedOutput: string | null = null;
+  let stderrTail = "";
+  const handleLine = (line: string) => {
+    const progressPrefix = "__BILIDOWN_PROGRESS__";
+    const filePrefix = "__BILIDOWN_FILE__";
+    if (line.startsWith(progressPrefix)) {
+      const [, downloadedText, totalText] = line.slice(progressPrefix.length).split("|", 3);
+      const downloaded = Number(downloadedText);
+      const total = Number(totalText);
+      if (Number.isFinite(downloaded) && downloaded >= 0) {
+        const totalBytes = Number.isFinite(total) && total > 0 ? Math.max(total, downloaded) : 0;
+        patch({ downloadedBytes: downloaded, totalBytes, progress: totalBytes > 0 ? Math.min(99, (downloaded / totalBytes) * 100) : 0 });
+      }
+    } else if (line.startsWith(filePrefix)) {
+      const printed = line.slice(filePrefix.length).trim();
+      if (printed) resolvedOutput = printed;
+    }
+  };
+
+  await new Promise<void>((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new Error("任务已暂停或取消"));
+      return;
+    }
+    const command = resolveYtDlpCommand(settings.ytDlpPath);
+    const child = spawn(command, args, { shell: false, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+    let settled = false;
+    let stdoutBuffer = "";
+    let stderrBuffer = "";
+    const cleanup = () => signal.removeEventListener("abort", onAbort);
+    const finish = (error?: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (error) reject(error);
+      else resolve();
+    };
+    const consume = (buffer: string, chunk: string, stream: "stdout" | "stderr") => {
+      const lines = (buffer + chunk).split(/\r?\n/);
+      const remainder = lines.pop() ?? "";
+      for (const line of lines) {
+        if (stream === "stderr") stderrTail = (stderrTail + line + "\n").slice(-8000);
+        handleLine(line.trim());
+      }
+      return remainder;
+    };
+    const onAbort = () => child.kill("SIGTERM");
+    signal.addEventListener("abort", onAbort, { once: true });
+    child.stdout?.setEncoding("utf8");
+    child.stderr?.setEncoding("utf8");
+    child.stdout?.on("data", (chunk: string) => { stdoutBuffer = consume(stdoutBuffer, chunk, "stdout"); });
+    child.stderr?.on("data", (chunk: string) => { stderrBuffer = consume(stderrBuffer, chunk, "stderr"); });
+    child.once("error", (error: NodeJS.ErrnoException) => {
+      const message = error.code === "ENOENT"
+        ? "未检测到 yt-dlp。请在设置页填写可执行文件路径，或设置 YT_DLP_PATH 环境变量"
+        : "无法启动 yt-dlp：" + error.message;
+      finish(new Error(message));
+    });
+    child.once("close", (code) => {
+      if (stdoutBuffer) handleLine(stdoutBuffer.trim());
+      if (stderrBuffer) {
+        stderrTail = (stderrTail + stderrBuffer).slice(-8000);
+        handleLine(stderrBuffer.trim());
+      }
+      if (signal.aborted) return finish(new Error("任务已暂停或取消"));
+      if (code !== 0) {
+        const detail = stderrTail.trim().split(/\r?\n/).slice(-3).join("；");
+        return finish(new Error(detail ? "X（Twitter）下载失败：" + detail : "yt-dlp 下载失败（退出码 " + String(code) + "）"));
+      }
+      finish();
+    });
+  });
+  throwIfAborted(signal);
+
+  const expectedDir = path.resolve(tmpDir);
+  const candidate = path.resolve(/*turbopackIgnore: true*/ resolvedOutput || path.join(tmpDir, "twitter.mp4"));
+  const relative = path.relative(expectedDir, candidate);
+  if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) throw new Error("yt-dlp 返回了无效的临时文件路径");
+  const extension = path.extname(candidate).toLowerCase();
+  if (extension !== ".mp4" && extension !== ".webm" && extension !== ".mkv") {
+    throw new Error("X（Twitter）下载生成了不支持的媒体格式：" + (extension || "未知"));
+  }
+  if (await fileSize(candidate) <= 0) throw new Error("X（Twitter）下载完成但媒体文件为空");
+
+  const mediaExtension = extension as ".mp4" | ".webm" | ".mkv";
+  const mediaFormat = extension.slice(1) as "mp4" | "webm" | "mkv";
+  const namingContext = {
+    title: task.title,
+    partTitle: task.partTitle,
+    bvid: task.bvid,
+    cid: task.cid,
+    page: task.page,
+    qualityName: task.qualityName,
+    upName: task.upName,
+  };
+  const plan = planOutputPath({ downloadDir, namingTemplate: settings.namingTemplate, context: namingContext, extension: mediaExtension });
+  const file = await saveOutputFile(candidate, plan.dir, plan.fileName, signal);
+  await cleanupTaskTemp(downloadDir, task.id);
+  throwIfAborted(signal);
+  return {
+    status: "completed",
+    error: null,
+    ...file,
+    format: mediaFormat,
+    savedFiles: [],
+    qn: 0,
+    qualityName: task.qualityName,
+    codec: task.codec,
+    audioQualityId: 0,
+    audioQualityName: "X 原视频音轨",
+  };
+}
+
 /** 执行任务主体；失败抛错，暂停/取消由 TaskManager 根据 AbortSignal 判定。 */
 export async function executeTask(context: TaskExecutionContext): Promise<WorkerResult> {
   const { signal, patch } = context;
@@ -536,6 +957,12 @@ export async function executeTask(context: TaskExecutionContext): Promise<Worker
   const tmpDir = taskTempDir(downloadDir, task.id);
   await ensureDir(tmpDir);
   throwIfAborted(signal);
+  if (task.source === "twitter") {
+    return executeTwitterTask({ task, settings, downloadDir, tmpDir, signal, patch });
+  }
+  if (task.source === "youtube") {
+    return executeYoutubeTask({ task, settings, downloadDir, tmpDir, signal, patch });
+  }
 
   // 纯字幕/弹幕不依赖播放流或 ffmpeg，避免会员清晰度权限影响文本资源下载。
   const needsMedia = task.downloadVideo || task.saveAudio;

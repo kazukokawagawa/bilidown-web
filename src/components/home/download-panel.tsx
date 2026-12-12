@@ -9,6 +9,7 @@ import { CODEC_NAMES, QUALITY_LABELS } from "@/lib/constants";
 import { downloadSelectionLabel } from "@/lib/download-selection";
 import { formatBytes } from "@/lib/format";
 import { collectSelectedItems, selectionKey } from "@/lib/selection";
+import { formatSubtitleSelectionSummary } from "@/lib/subtitle-selection";
 import { revealDelay } from "@/components/shared/motion";
 import { cn } from "@/lib/utils";
 import type {
@@ -17,6 +18,7 @@ import type {
   CollectionEpisode,
   DownloadSelection,
   StreamDetail,
+  SubtitleTrack,
   VideoInfo,
   VideoPage,
 } from "@/lib/types";
@@ -73,6 +75,8 @@ interface DownloadPanelProps extends DownloadSelection {
   embedSubtitles: boolean;
   embedDanmaku: boolean;
   listFolder: boolean;
+  subtitleTracks: SubtitleTrack[];
+  selectedSubtitleLangs: string[];
   ffmpegAvailable: boolean;
   stream: StreamDetail | null;
   /** 取流所用的主分P（用于按条目时长折算预估体积） */
@@ -98,6 +102,8 @@ export function DownloadPanel({
   embedDanmaku,
   saveDanmaku,
   listFolder,
+  subtitleTracks,
+  selectedSubtitleLangs,
   ffmpegAvailable,
   stream,
   primaryPage,
@@ -202,6 +208,7 @@ export function DownloadPanel({
   const embeddedResources: string[] = [];
   if (downloadVideo && ffmpegAvailable && embedSubtitles) embeddedResources.push("CC 字幕");
   if (downloadVideo && ffmpegAvailable && embedDanmaku) embeddedResources.push("ASS 弹幕");
+  const subtitleSummary = saveSubtitles ? formatSubtitleSelectionSummary(subtitleTracks, selectedSubtitleLangs) : "";
 
   return (
     <Card>
@@ -217,6 +224,7 @@ export function DownloadPanel({
           {pages.length > 0 ? <SummaryRow label="分P" value={pagesSummary(pages)} index={0} /> : null}
           {episodes.length > 0 ? <SummaryRow label="合集" value={episodesSummary(episodes, collectionTitle ?? null)} index={1} /> : null}
           <SummaryRow label="保存内容" value={selectionLabel || "未选择资源"} index={2} />
+          {subtitleSummary ? <SummaryRow label="字幕语言" value={subtitleSummary} index={2} /> : null}
           <SummaryRow label="保存位置" value={saveLocation} index={2} />
           {embeddedResources.length > 0 ? <SummaryRow label="视频内嵌" value={embeddedResources.join("、")} index={3} /> : null}
           {downloadVideo ? <SummaryRow label="清晰度" value={qualityName} index={4} /> : null}

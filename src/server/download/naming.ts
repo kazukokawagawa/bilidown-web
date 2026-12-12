@@ -60,7 +60,7 @@ export interface OutputPlan {
   fileName: string;
 }
 
-export type OutputExtension = ".mp4" | ".m4a" | ".m4s" | ".mkv" | ".flac" | ".srt" | ".xml" | ".ass";
+export type OutputExtension = ".mp4" | ".m4a" | ".m4s" | ".mkv" | ".webm" | ".flac" | ".srt" | ".vtt" | ".xml" | ".ass";
 
 export function planOutputPath(options: {
   downloadDir: string;

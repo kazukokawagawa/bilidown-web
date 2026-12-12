@@ -5,7 +5,14 @@ import { toast } from "sonner";
 import { api, getErrorMessage } from "@/lib/api-client";
 import { hasDownloadSelection } from "@/lib/download-selection";
 import { extractDouyinUrl, extractTikTokUrl } from "@/lib/link-input";
-import { selectionKey } from "@/lib/selection";
+import { collectSelectedItems, selectionKey } from "@/lib/selection";
+import {
+  mergeSubtitleTracks,
+  reconcileSubtitleSelection,
+  toggleAllSubtitleLangs,
+  toggleSubtitleLang,
+  type SubtitleReconcileMode,
+} from "@/lib/subtitle-selection";
 import type {
   AudioQualityOption,
   Codec,
@@ -17,6 +24,7 @@ import type {
   ParsedInput,
   QualityOption,
   StreamDetail,
+  SubtitleTrack,
   VideoCollection,
   VideoFeatures,
   VideoInfo,
@@ -26,6 +34,59 @@ import type {
 
 /** 来源未声明功能时的兼容默认值：与 B 站能力一致。 */
 const DEFAULT_FEATURES: VideoFeatures = { video: true, audio: true, subtitles: true, danmaku: true };
+const BVID_PATTERN = /^BV[0-9A-Za-z]{10}$/;
+const SUBTITLE_FETCH_CONCURRENCY = 3;
+
+interface SubtitleTarget {
+  key: string;
+  aid?: number;
+  bvid?: string;
+  cid: number;
+}
+
+function makeSubtitleTarget(bvid: string, aid: number, cid: number): SubtitleTarget | null {
+  if (!Number.isInteger(cid) || cid <= 0) return null;
+  const trimmedBvid = bvid.trim();
+  const hasValidBvid = BVID_PATTERN.test(trimmedBvid);
+  const hasValidAid = Number.isInteger(aid) && aid > 0;
+  if (!hasValidBvid && !hasValidAid) return null;
+  return {
+    key: hasValidBvid ? `${trimmedBvid}:${cid}` : `aid:${aid}:${cid}`,
+    aid: hasValidAid ? aid : undefined,
+    bvid: hasValidBvid ? trimmedBvid : undefined,
+    cid,
+  };
+}
+
+function computeSubtitleTargets(
+  video: VideoInfo | null,
+  pages: VideoPage[],
+  episodes: CollectionEpisode[],
+): SubtitleTarget[] {
+  if (!video || !(video.features?.subtitles ?? true)) return [];
+  const targets = new Map<string, SubtitleTarget>();
+  const addTarget = (bvid: string, aid: number, cid: number) => {
+    const target = makeSubtitleTarget(bvid, aid, cid);
+    if (target && !targets.has(target.key)) {
+      targets.set(target.key, target);
+    }
+  };
+
+  if (pages.length === 0 && episodes.length === 0) {
+    const fallbackPage = firstPageOf(video);
+    if (fallbackPage) {
+      addTarget(video.bvid, video.aid, fallbackPage.cid);
+    }
+  } else {
+    for (const page of pages) {
+      addTarget(video.bvid, video.aid, page.cid);
+    }
+    for (const episode of episodes) {
+      addTarget(episode.bvid, episode.aid, episode.cid);
+    }
+  }
+  return Array.from(targets.values());
+}
 
 function uniqueCodecs(qualities: QualityOption[], qn: number): Codec[] {
   const codecs: Codec[] = [];
@@ -105,6 +166,12 @@ export interface UseVideoResult extends DownloadSelection {
   embedDanmaku: boolean;
   /** 设置项：列表下载时按列表名创建子文件夹（仅用于界面展示） */
   listFolder: boolean;
+  /** 可用字幕轨道列表（开启「SRT 字幕」后按当前选择条目懒加载并合并） */
+  subtitleTracks: SubtitleTrack[];
+  subtitlesLoading: boolean;
+  subtitlesError: string | null;
+  /** 已选择的字幕语言标识列表 */
+  selectedSubtitleLangs: string[];
   parsing: boolean;
   streamsLoading: boolean;
   creating: boolean;
@@ -121,6 +188,9 @@ export interface UseVideoResult extends DownloadSelection {
   setDownloadVideo: (value: boolean) => void;
   setSaveAudio: (value: boolean) => void;
   setSaveSubtitles: (value: boolean) => void;
+  toggleSubtitle: (lang: string) => void;
+  toggleAllSubtitles: (checked: boolean) => void;
+  retrySubtitles: () => void;
   setEmbedSubtitles: (value: boolean) => void;
   setEmbedDanmaku: (value: boolean) => void;
   setSaveDanmaku: (value: boolean) => void;
@@ -143,7 +213,11 @@ export function useVideo(): UseVideoResult {
   const [selectedEpisodes, setSelectedEpisodes] = useState<CollectionEpisode[]>([]);
   const [downloadVideo, setDownloadVideoState] = useState(true);
   const [saveAudio, setSaveAudioState] = useState(false);
-  const [saveSubtitles, setSaveSubtitles] = useState(false);
+  const [saveSubtitles, setSaveSubtitlesState] = useState(false);
+  const [subtitleTracks, setSubtitleTracks] = useState<SubtitleTrack[]>([]);
+  const [subtitlesLoading, setSubtitlesLoading] = useState(false);
+  const [subtitlesError, setSubtitlesError] = useState<string | null>(null);
+  const [selectedSubtitleLangs, setSelectedSubtitleLangs] = useState<string[]>([]);
   const audioOnly = !downloadVideo && saveAudio;
   const needsMedia = downloadVideo || saveAudio;
   const [embedSubtitles, setEmbedSubtitles] = useState(false);
@@ -159,6 +233,10 @@ export function useVideo(): UseVideoResult {
   const inputRef = useRef("");
   const parseSeq = useRef(0);
   const streamsSeq = useRef(0);
+  const subtitlesSeq = useRef(0);
+  const subtitleCacheRef = useRef<Map<string, SubtitleTrack[]>>(new Map());
+  const loadedTargetKeyRef = useRef<string | null>(null);
+  const hasCustomSubtitleSelectionRef = useRef(false);
   /** 当前已为哪个 cid 取过流；只有主分P cid 变化时才重新请求 */
   const streamsCidRef = useRef<number | null>(null);
   /** 设置页的默认清晰度/编码/音频质量与弹幕开关，解析时作为初值 */
@@ -314,6 +392,97 @@ export function useVideo(): UseVideoResult {
     [video, selectedQn, selectedCodec, audioOnly, audioQualityId, needsMedia, loadStreams],
   );
 
+  const syncSubtitlesFor = useCallback(
+    async (nextVideo: VideoInfo | null, nextPages: VideoPage[], nextEpisodes: CollectionEpisode[]) => {
+      const targets = computeSubtitleTargets(nextVideo, nextPages, nextEpisodes);
+      const targetKey = targets.map((target) => target.key).join("|");
+      if (targets.length === 0) {
+        subtitlesSeq.current += 1;
+        loadedTargetKeyRef.current = "";
+        setSubtitleTracks([]);
+        setSubtitlesLoading(false);
+        setSubtitlesError(null);
+        setSelectedSubtitleLangs([]);
+        return;
+      }
+
+      const applyTracks = (merged: SubtitleTrack[], errorMessage: string | null) => {
+        const previousKey = loadedTargetKeyRef.current;
+        const mode: SubtitleReconcileMode =
+          previousKey === targetKey
+            ? "preserve"
+            : hasCustomSubtitleSelectionRef.current
+              ? "target-change"
+              : "initial";
+        if (merged.length > 0 || errorMessage === null) {
+          loadedTargetKeyRef.current = targetKey;
+        }
+        setSubtitleTracks(merged);
+        setSubtitlesError(errorMessage);
+        setSubtitlesLoading(false);
+        if (merged.length > 0 || errorMessage === null) {
+          setSelectedSubtitleLangs((current) => reconcileSubtitleSelection(merged, current, mode));
+        }
+      };
+
+      const uncached = targets.filter((target) => !subtitleCacheRef.current.has(target.key));
+      if (uncached.length === 0) {
+        subtitlesSeq.current += 1;
+        const merged = mergeSubtitleTracks(
+          targets.map((target) => subtitleCacheRef.current.get(target.key) ?? []),
+        );
+        applyTracks(merged, null);
+        return;
+      }
+
+      subtitlesSeq.current += 1;
+      const seq = subtitlesSeq.current;
+      setSubtitlesLoading(true);
+      setSubtitlesError(null);
+
+      let nextIndex = 0;
+      let firstError: unknown = null;
+
+      const runWorker = async () => {
+        while (nextIndex < uncached.length) {
+          if (seq !== subtitlesSeq.current) return;
+          const current = uncached[nextIndex];
+          nextIndex += 1;
+          try {
+            const response = await api.bili.subtitles({
+              aid: current.aid,
+              bvid: current.bvid,
+              cid: current.cid,
+            });
+            if (seq !== subtitlesSeq.current) return;
+            subtitleCacheRef.current.set(current.key, response.tracks ?? []);
+          } catch (error) {
+            if (seq !== subtitlesSeq.current) return;
+            if (firstError === null) firstError = error;
+          }
+        }
+      };
+
+      const workerCount = Math.min(SUBTITLE_FETCH_CONCURRENCY, uncached.length);
+      await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+      if (seq !== subtitlesSeq.current) return;
+
+      const cachedLists = targets
+        .map((target) => subtitleCacheRef.current.get(target.key))
+        .filter((list): list is SubtitleTrack[] => Array.isArray(list));
+      if (cachedLists.length === 0 && firstError !== null) {
+        setSubtitleTracks([]);
+        setSubtitlesError(getErrorMessage(firstError));
+        setSubtitlesLoading(false);
+        return;
+      }
+      const merged = mergeSubtitleTracks(cachedLists);
+      const errorMessage = firstError !== null ? getErrorMessage(firstError) : null;
+      applyTracks(merged, errorMessage);
+    },
+    [],
+  );
+
   const parse = useCallback(
     async (value?: string): Promise<VideoResponse | null> => {
       const text = (value ?? inputRef.current).trim();
@@ -323,6 +492,8 @@ export function useVideo(): UseVideoResult {
       }
       parseSeq.current += 1;
       streamsSeq.current += 1;
+      subtitlesSeq.current += 1;
+      setSubtitlesLoading(false);
       const seq = parseSeq.current;
 
       const tiktokUrl = extractTikTokUrl(text);
@@ -361,7 +532,14 @@ export function useVideo(): UseVideoResult {
         setSelectedCodec(null);
         setDownloadVideoState(true);
         setSaveAudioState(false);
-        setSaveSubtitles(false);
+        setSaveSubtitlesState(false);
+        subtitleCacheRef.current.clear();
+        loadedTargetKeyRef.current = null;
+        hasCustomSubtitleSelectionRef.current = false;
+        setSubtitleTracks([]);
+        setSubtitlesLoading(false);
+        setSubtitlesError(null);
+        setSelectedSubtitleLangs([]);
         // 解析新视频时恢复设置页的默认音频质量（0 = 自动）
         setAudioQualityIdState(defaults.audioQualityId ?? 0);
         // 来源不支持的内嵌/资源选项直接关闭，避免创建出无法执行的任务
@@ -404,8 +582,11 @@ export function useVideo(): UseVideoResult {
       }
       setSelectedPages(next);
       loadStreamsForPrimary(next[0] ?? firstPageOf(video));
+      if (features.subtitles && saveSubtitles) {
+        void syncSubtitlesFor(video, next, selectedEpisodes);
+      }
     },
-    [video, selectedPages, loadStreamsForPrimary],
+    [video, selectedPages, selectedEpisodes, features.subtitles, saveSubtitles, loadStreamsForPrimary, syncSubtitlesFor],
   );
 
   const toggleAllPages = useCallback(
@@ -414,8 +595,11 @@ export function useVideo(): UseVideoResult {
       const next = checked ? sortPages(video.pages) : [];
       setSelectedPages(next);
       loadStreamsForPrimary(next[0] ?? firstPageOf(video));
+      if (features.subtitles && saveSubtitles) {
+        void syncSubtitlesFor(video, next, selectedEpisodes);
+      }
     },
-    [video, loadStreamsForPrimary],
+    [video, selectedEpisodes, features.subtitles, saveSubtitles, loadStreamsForPrimary, syncSubtitlesFor],
   );
 
   const toggleEpisode = useCallback(
@@ -424,21 +608,25 @@ export function useVideo(): UseVideoResult {
       if (!collection) return;
       const episodes = flattenEpisodes(collection.sections);
       const exists = selectedEpisodes.some((episode) => episode.id === episodeId);
+      let next: CollectionEpisode[];
       if (exists) {
-        setSelectedEpisodes(selectedEpisodes.filter((episode) => episode.id !== episodeId));
-        return;
+        next = selectedEpisodes.filter((episode) => episode.id !== episodeId);
+      } else {
+        const target = episodes.find((episode) => episode.id === episodeId);
+        if (!target) return;
+        const order = new Map<number, number>();
+        episodes.forEach((episode, index) => order.set(episode.id, index));
+        next = [...selectedEpisodes, target].sort(
+          (left, right) =>
+            (order.get(left.id) ?? Number.MAX_SAFE_INTEGER) - (order.get(right.id) ?? Number.MAX_SAFE_INTEGER),
+        );
       }
-      const target = episodes.find((episode) => episode.id === episodeId);
-      if (!target) return;
-      const order = new Map<number, number>();
-      episodes.forEach((episode, index) => order.set(episode.id, index));
-      const next = [...selectedEpisodes, target].sort(
-        (left, right) =>
-          (order.get(left.id) ?? Number.MAX_SAFE_INTEGER) - (order.get(right.id) ?? Number.MAX_SAFE_INTEGER),
-      );
       setSelectedEpisodes(next);
+      if (features.subtitles && saveSubtitles) {
+        void syncSubtitlesFor(video, selectedPages, next);
+      }
     },
-    [video, selectedEpisodes],
+    [video, selectedPages, selectedEpisodes, features.subtitles, saveSubtitles, syncSubtitlesFor],
   );
 
   const toggleAllEpisodes = useCallback(
@@ -446,11 +634,18 @@ export function useVideo(): UseVideoResult {
       const collection = video?.collection ?? null;
       if (!collection) {
         setSelectedEpisodes([]);
+        if (video && features.subtitles && saveSubtitles) {
+          void syncSubtitlesFor(video, selectedPages, []);
+        }
         return;
       }
-      setSelectedEpisodes(checked ? flattenEpisodes(collection.sections) : []);
+      const next = checked ? flattenEpisodes(collection.sections) : [];
+      setSelectedEpisodes(next);
+      if (features.subtitles && saveSubtitles) {
+        void syncSubtitlesFor(video, selectedPages, next);
+      }
     },
-    [video],
+    [video, selectedPages, features.subtitles, saveSubtitles, syncSubtitlesFor],
   );
 
   const selectQn = useCallback(
@@ -537,6 +732,44 @@ export function useVideo(): UseVideoResult {
     [updateMediaSelection, downloadVideo, features.audio],
   );
 
+  const setSaveSubtitles = useCallback(
+    (value: boolean) => {
+      const next = features.subtitles ? value : false;
+      setSaveSubtitlesState(next);
+      if (!next) {
+        subtitlesSeq.current += 1;
+        setSubtitlesLoading(false);
+      } else if (video) {
+        void syncSubtitlesFor(video, selectedPages, selectedEpisodes);
+      }
+    },
+    [features.subtitles, video, selectedPages, selectedEpisodes, syncSubtitlesFor],
+  );
+
+  const toggleSubtitle = useCallback(
+    (lang: string) => {
+      hasCustomSubtitleSelectionRef.current = true;
+      setSelectedSubtitleLangs((current) => toggleSubtitleLang(current, lang, subtitleTracks));
+    },
+    [subtitleTracks],
+  );
+
+  const toggleAllSubtitles = useCallback(
+    (checked: boolean) => {
+      hasCustomSubtitleSelectionRef.current = true;
+      setSelectedSubtitleLangs(toggleAllSubtitleLangs(checked, subtitleTracks));
+    },
+    [subtitleTracks],
+  );
+
+  const retrySubtitles = useCallback(() => {
+    if (!video || !features.subtitles || !saveSubtitles) return;
+    for (const target of computeSubtitleTargets(video, selectedPages, selectedEpisodes)) {
+      subtitleCacheRef.current.delete(target.key);
+    }
+    void syncSubtitlesFor(video, selectedPages, selectedEpisodes);
+  }, [video, features.subtitles, saveSubtitles, selectedPages, selectedEpisodes, syncSubtitlesFor]);
+
   const createDownloads = useCallback(async (): Promise<DownloadTask[]> => {
     if (!video || (selectedPages.length === 0 && selectedEpisodes.length === 0)) {
       toast.error("请先勾选要下载的分P或合集剧集");
@@ -556,6 +789,22 @@ export function useVideo(): UseVideoResult {
       toast.error("音视频信息尚未就绪，请稍候重试，或只选择字幕与弹幕");
       return [];
     }
+    if (selection.saveSubtitles) {
+      if (subtitlesLoading) {
+        toast.error("字幕列表尚未加载完成，请稍候重试");
+        return [];
+      }
+      if (subtitlesError !== null && subtitleTracks.length === 0) {
+        toast.error("获取可用字幕失败，请先重试或关闭 SRT 字幕");
+        return [];
+      }
+      if (subtitleTracks.length > 0 && selectedSubtitleLangs.length === 0) {
+        toast.error("请至少选择一条要下载的字幕");
+        return [];
+      }
+    }
+    const subtitleLangs =
+      selection.saveSubtitles && subtitleTracks.length > 0 ? selectedSubtitleLangs : undefined;
     const taskQn = selectedQn ?? defaultsRef.current.qn ?? 80;
     const taskCodec = selectedCodec ?? defaultsRef.current.codec ?? "avc";
     const collection = video.collection;
@@ -599,6 +848,7 @@ export function useVideo(): UseVideoResult {
           codec: taskCodec,
           audioOnly,
           ...selection,
+          subtitleLangs,
           audioQualityId: audioQualityId > 0 ? audioQualityId : null,
           embedSubtitles: selection.downloadVideo && embedSubtitles,
           listTitle: hasMultiplePages ? video.title : null,
@@ -633,6 +883,7 @@ export function useVideo(): UseVideoResult {
           codec: taskCodec,
           audioOnly,
           ...selection,
+          subtitleLangs,
           audioQualityId: audioQualityId > 0 ? audioQualityId : null,
           embedSubtitles: selection.downloadVideo && embedSubtitles,
           listTitle: collection?.title ?? null,
@@ -680,6 +931,10 @@ export function useVideo(): UseVideoResult {
     downloadVideo,
     saveAudio,
     saveSubtitles,
+    subtitleTracks,
+    subtitlesLoading,
+    subtitlesError,
+    selectedSubtitleLangs,
     needsMedia,
     audioOnly,
     audioQualityId,
@@ -707,10 +962,22 @@ export function useVideo(): UseVideoResult {
   /** 实际选中的音频质量（无音轨时为 null） */
   const selectedAudioQuality = selectedStream?.audioQuality ?? null;
   const totalSelected = selectedPages.length + selectedEpisodes.length;
+  const selectedItemCount = useMemo(
+    () => (video ? collectSelectedItems(video.bvid, selectedPages, selectedEpisodes).length : 0),
+    [video, selectedPages, selectedEpisodes],
+  );
+  const subtitleReady =
+    !features.subtitles ||
+    !saveSubtitles ||
+    (!subtitlesLoading &&
+      !(subtitlesError !== null && subtitleTracks.length === 0) &&
+      !(subtitleTracks.length > 0 && selectedSubtitleLangs.length === 0) &&
+      !(subtitleTracks.length === 0 && !downloadVideo && !saveAudio && !saveDanmaku && selectedItemCount <= 1));
   const canDownload =
     video !== null &&
     totalSelected > 0 &&
     hasDownloadSelection({ downloadVideo, saveAudio, saveSubtitles, saveDanmaku }) &&
+    subtitleReady &&
     (!needsMedia || (!streamsLoading && selectedStream !== null && (!downloadVideo || (selectedQn !== null && selectedCodec !== null)))) &&
     !parsing &&
     !creating;
@@ -743,6 +1010,10 @@ export function useVideo(): UseVideoResult {
     embedDanmaku,
     saveDanmaku,
     listFolder,
+    subtitleTracks,
+    subtitlesLoading,
+    subtitlesError,
+    selectedSubtitleLangs,
     parsing,
     streamsLoading,
     creating,
@@ -758,6 +1029,9 @@ export function useVideo(): UseVideoResult {
     setDownloadVideo,
     setSaveAudio,
     setSaveSubtitles,
+    toggleSubtitle,
+    toggleAllSubtitles,
+    retrySubtitles,
     setEmbedSubtitles,
     setEmbedDanmaku,
     setSaveDanmaku,

@@ -8,7 +8,7 @@
 export type InputType = "bvid" | "av" | "b23" | "ep" | "ss" | "url" | "douyin" | "tiktok";
 
 /** 视频来源平台；缺省视为 B 站（兼容旧任务与旧快照）。 */
-export type VideoSource = "bilibili" | "douyin" | "tiktok";
+export type VideoSource = "bilibili" | "douyin" | "tiktok" | "youtube" | "twitter";
 
 export interface ParsedInput {
   type: InputType;
@@ -289,13 +289,17 @@ export interface DownloadTask extends DownloadSelection {
   upName: string;
   qn: number;
   qualityName: string;
+  /** YouTube 队列任务使用的精确 yt-dlp 格式 ID；旧任务可能没有该字段。 */
+  ytDlpFormatId?: string | null;
+  /** YouTube 视频输出容器；仅视频下载生效，音频下载固定保留 M4A。 */
+  youtubeContainer: "mp4" | "mkv";
   codec: Codec;
   /** 音频流质量 id（0 表示自动；服务端下载时会写回实际选中的值） */
   audioQualityId: number;
   /** 音频流质量名称（如「192K」「Hi-Res 无损」；自动时为「自动」） */
   audioQualityName: string;
   /** 最终文件容器；embedSubtitles 生效且找到字幕时为 mkv，Hi-Res 无损音轨为 flac */
-  format: "mp4" | "m4a" | "m4s" | "mkv" | "flac" | "srt" | "xml" | "ass";
+  format: "mp4" | "m4a" | "m4s" | "mkv" | "webm" | "flac" | "srt" | "xml" | "ass";
   status: TaskStatus;
   progress: number;
   downloadedBytes: number;
@@ -319,6 +323,8 @@ export interface DownloadTask extends DownloadSelection {
   savedFiles: SavedTaskFile[];
   /** 是否请求把 B 站字幕内嵌进 MKV（最终以 subtitleCount 为准） */
   embedSubtitles: boolean;
+  /** 可选：单独保存字幕时指定的语言标识列表（如 ["zh-CN", "en-US"]）；缺省/null 表示保存全部可用字幕。 */
+  subtitleLangs?: string[] | null;
   /** 实际内嵌的字幕轨道数（0 表示未内嵌） */
   subtitleCount: number;
   /** 列表（合集/分P批量）名称；非空时文件保存到以该名称命名的子文件夹 */
@@ -340,8 +346,12 @@ export interface CreateTaskInput {
   aid: number;
   cid: number;
   page: number;
-  /** 清晰度展示名（抖音等非 B 站来源由解析结果提供） */
+  /** 清晰度展示名（抖音 / YouTube 等非 B 站来源由解析结果提供） */
   qualityName?: string;
+  /** YouTube yt-dlp 的精确格式 ID（单轨 ID 或 video+audio），用于重试时保留清晰度选择。 */
+  ytDlpFormatId?: string | null;
+  /** YouTube 视频输出容器；缺省 MP4。 */
+  youtubeContainer?: "mp4" | "mkv";
   title: string;
   partTitle: string;
   cover: string;
@@ -354,8 +364,10 @@ export interface CreateTaskInput {
   downloadVideo?: boolean;
   /** 是否单独保存音频，缺省兼容旧版 audioOnly。 */
   saveAudio?: boolean;
-  /** 是否单独保存所有可用语言的 SRT 字幕，不依赖 ffmpeg。 */
+  /** 是否保存所有可用语言的字幕文件（YouTube 可为 SRT / VTT），不依赖 ffmpeg。 */
   saveSubtitles?: boolean;
+  /** 可选：单独保存字幕时指定要下载的字幕语言标识；缺省/null 表示保存全部可用字幕。 */
+  subtitleLangs?: string[] | null;
   /** 可选：音频质量 id（0 或缺省表示自动，按设置与登录权限选择最佳音轨） */
   audioQualityId?: number | null;
   sourceUrl: string;
@@ -467,6 +479,10 @@ export interface StreamsResponse {
   /** 可用音频质量列表（高 -> 低）；视频没有音频流时为空数组 */
   audioQualities: AudioQualityOption[];
   selected: StreamDetail;
+}
+
+export interface SubtitlesResponse {
+  tracks: SubtitleTrack[];
 }
 
 export interface SearchResponse {

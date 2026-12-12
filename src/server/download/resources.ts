@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 
 import { DANMAKU_FOLDER_NAME } from "@/lib/constants";
+import { normalizeSubtitleLangs } from "@/lib/subtitle-selection";
 import type { AppSettings, DownloadTask, SavedTaskFile } from "@/lib/types";
 import { buildDanmakuAss, fetchVideoDanmaku } from "../bili/danmaku";
 import { cuesToSrt, downloadSubtitleCues, getVideoSubtitles, subtitleLanguageCode } from "../bili/subtitles";
@@ -82,8 +83,19 @@ export async function prepareTaskResources(options: {
       warnings.push("字幕列表获取失败：" + message(error));
     }
     signal.throwIfAborted();
-    // 单独保存全部可用语言；内嵌仍最多三条，保持原有行为。
-    const selected = task.saveSubtitles ? tracks : tracks.slice(0, MAX_EMBED_SUBTITLES);
+    const normalizedRequested = task.saveSubtitles ? normalizeSubtitleLangs(task.subtitleLangs) : [];
+    const requestedLangs = normalizedRequested.length > 0 ? new Set(normalizedRequested) : null;
+    // 单独保存支持按语言过滤（缺省/null 保存全部可用语言）；内嵌仍最多三条，保持原有行为。
+    const saveTracks = !task.saveSubtitles
+      ? []
+      : requestedLangs !== null
+        ? tracks.filter((track) => requestedLangs.has(track.lang))
+        : tracks;
+    const embedTracks = embedSubtitles && canEmbed ? tracks.slice(0, MAX_EMBED_SUBTITLES) : [];
+    const saveTrackSet = new Set(saveTracks);
+    const embedTrackSet = new Set(embedTracks);
+    const selected = tracks.filter((track) => embedTrackSet.has(track) || saveTrackSet.has(track));
+
     for (let index = 0; index < selected.length; index += 1) {
       const track = selected[index];
       try {
@@ -92,10 +104,10 @@ export async function prepareTaskResources(options: {
         if (!srt.trim()) throw new Error("字幕内容为空");
         const source = path.join(tmpDir, "subtitle-" + index + ".srt");
         await fs.writeFile(source, srt, "utf8");
-        if (embedSubtitles && canEmbed && subtitles.length < MAX_EMBED_SUBTITLES) {
+        if (embedTrackSet.has(track) && subtitles.length < MAX_EMBED_SUBTITLES) {
           subtitles.push({ path: source, language: subtitleLanguageCode(track.lang), title: track.label || track.lang });
         }
-        if (task.saveSubtitles) {
+        if (saveTrackSet.has(track)) {
           files.push({ source, suffix: "." + sanitizeFileName(track.lang) + ".srt", kind: "subtitle", folder: "字幕" });
         }
       } catch (error) {
@@ -103,7 +115,18 @@ export async function prepareTaskResources(options: {
         warnings.push("字幕「" + track.label + "」获取失败：" + message(error));
       }
     }
-    if (tracks.length === 0 && !listingFailed) warnings.push("未找到可用的 B 站字幕（部分字幕需登录后获取）");
+    if (!listingFailed) {
+      if (tracks.length === 0) {
+        warnings.push("未找到可用的 B 站字幕（部分字幕需登录后获取）");
+      } else if (task.saveSubtitles && requestedLangs !== null) {
+        const missingLangs = [...requestedLangs].filter((lang) => !tracks.some((track) => track.lang === lang));
+        if (saveTracks.length === 0) {
+          warnings.push("未找到所选语言的字幕（已请求：" + [...requestedLangs].join("、") + "）");
+        } else if (missingLangs.length > 0) {
+          warnings.push("部分所选字幕语言不可用：" + missingLangs.join("、"));
+        }
+      }
+    }
   }
 
   let danmakuCount = 0;

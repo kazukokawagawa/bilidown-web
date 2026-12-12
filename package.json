@@ -14,12 +14,14 @@
     "start": "node scripts/start-standalone.mjs",
     "lint": "eslint",
     "test:links": "node --test scripts/test-link-input.mjs",
-    "test:downloads": "node scripts/test-download-contracts.mjs && node scripts/test-download-files.mjs && node --test scripts/test-download-worker.cjs && node scripts/test-douyin-streams.mjs",
+    "test:downloads": "node scripts/test-download-contracts.mjs && node scripts/test-download-files.mjs && node --test scripts/test-download-worker.cjs && node --test scripts/test-subtitles-selection.mjs && node scripts/test-douyin-streams.mjs",
     "electron:dev": "node scripts/prepare-ffmpeg-wasm.mjs && concurrently -k -n NEXT,ELECTRON -c cyan,magenta \"next dev -p 3100\" \"wait-on http://127.0.0.1:3100 && electron .\"",
     "electron:start": "cross-env BILIDOWN_EMBEDDED=1 electron .",
     "electron:smoke": "cross-env BILIDOWN_EMBEDDED=1 electron . --smoke-test",
     "electron:pack": "npm run build && electron-builder --dir",
+    "electron:pack:linux": "npm run build && electron-builder --linux dir --x64",
     "electron:build": "npm run build && electron-builder --win portable",
+    "electron:build:arch": "npm run electron:pack:linux && node scripts/build-arch-pkg.mjs",
     "start:standalone": "node scripts/start-standalone.mjs"
   },
   "dependencies": {
@@ -57,12 +59,14 @@
   "build": {
     "appId": "vip.zhouql.bilidown.desktop",
     "productName": "bilidown",
+    "npmRebuild": false,
     "directories": {
       "output": "release"
     },
     "files": [
       "electron/**/*",
-      "package.json"
+      "package.json",
+      "!node_modules/**/*"
     ],
     "extraResources": [
       {
@@ -87,6 +91,19 @@
     },
     "portable": {
       "artifactName": "bilidown-${version}-portable.${ext}"
+    },
+    "linux": {
+      "target": [
+        {
+          "target": "dir",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "executableName": "bilidown",
+      "icon": "electron/assets/logo.png",
+      "category": "AudioVideo;Network;Utility"
     }
   }
 }

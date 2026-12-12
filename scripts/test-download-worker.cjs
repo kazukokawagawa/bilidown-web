@@ -5,6 +5,8 @@ const fs = require("node:fs");
 const fsp = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
+const { EventEmitter } = require("node:events");
+const { PassThrough } = require("node:stream");
 const { test } = require("node:test");
 const ts = require("typescript");
 
@@ -39,11 +41,11 @@ function loadWorker(mocks, fetch) {
 async function fixture(options = {}) {
   const downloadDir = await fsp.mkdtemp(path.join(os.tmpdir(), "bilidown-worker-test-"));
   const controller = new AbortController();
-  const calls = { streams: 0, ffmpeg: 0, media: [], mkv: [], remux: [], audioExtracts: [], copies: 0 };
+  const calls = { streams: 0, ffmpeg: 0, media: [], mkv: [], remux: [], audioExtracts: [], copies: 0, subtitleCues: [], youtubeCommand: null, youtubeSubtitleCommand: null, twitterCommand: null };
   const tracks = options.tracks ?? ["zh-CN", "en-US"];
   const settings = {
     downloadDir, namingTemplate: "{title}", listFolder: true, downloadThreads: 1,
-    mergeWithFfmpeg: options.mergeWithFfmpeg ?? true, ffmpegPath: "ffmpeg", cookie: {},
+    mergeWithFfmpeg: options.mergeWithFfmpeg ?? true, ffmpegPath: "ffmpeg", ytDlpPath: "yt-dlp-fixture", cookie: {},
     danmakuFontSize: 25, danmakuOpacity: 1,
   };
   const task = {
@@ -56,6 +58,43 @@ async function fixture(options = {}) {
   const mocks = new Map();
   const mock = (file, value) => mocks.set(path.join(root, "src/server", file + ".ts"), value);
   mock("settings", { getSettings: async () => settings });
+  mock("youtube/yt-dlp", { resolveYtDlpCommand: (configuredPath) => configuredPath || "yt-dlp" });
+  mocks.set("node:child_process", {
+    spawn: (command, args) => {
+      const subtitleOnly = args.includes("--skip-download") && args.includes("--write-subs");
+      if (subtitleOnly) calls.youtubeSubtitleCommand = { command, args };
+      else if (args.at(-1)?.startsWith("https://x.com/i/status/")) calls.twitterCommand = { command, args };
+      else calls.youtubeCommand = { command, args };
+      const child = new EventEmitter();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.kill = () => true;
+      const outputIndex = args.indexOf("--output");
+      const outputExtension = options.outputExtension ?? "mp4";
+      const outputPath = args[outputIndex + 1].replace("%(ext)s", outputExtension);
+      setImmediate(async () => {
+        await fsp.mkdir(path.dirname(outputPath), { recursive: true });
+        if (subtitleOnly) {
+          for (const subtitle of options.subtitleFiles ?? []) {
+            await fsp.writeFile(path.join(path.dirname(outputPath), "youtube." + subtitle.language + "." + subtitle.extension), subtitle.content);
+          }
+        } else {
+          await fsp.writeFile(outputPath, "youtube-fixture-" + outputExtension);
+        }
+        let ended = 0;
+        const close = () => {
+          ended += 1;
+          if (ended === 2) {
+            const exitCode = subtitleOnly ? options.ytDlpSubtitleExitCode ?? 0 : options.ytDlpExitCode ?? 0;
+            child.emit("close", exitCode);
+          }
+        };
+        child.stdout.end(subtitleOnly ? "" : `__BILIDOWN_PROGRESS__${outputPath}|19|19\n__BILIDOWN_FILE__${outputPath}\n`, close);
+        child.stderr.end(subtitleOnly ? options.ytDlpSubtitleStderr ?? "" : options.ytDlpStderr ?? "", close);
+      });
+      return child;
+    },
+  });
   mock("bili/client", {
     buildBiliHeaders: () => ({}),
     getVideoInfo: async () => ({
@@ -92,6 +131,7 @@ async function fixture(options = {}) {
       return tracks.map((lang) => ({ lang, label: lang, url: lang }));
     },
     downloadSubtitleCues: async (track) => {
+      calls.subtitleCues.push(track.lang);
       if (options.subtitleTrackError) throw new Error("HTTP 503");
       return [{ content: track.lang }];
     },
@@ -169,6 +209,142 @@ test("composable download worker", async (t) => {
     assert.equal(calls.streams, 0);
   }));
 
+  await t.test("X queue downloads through yt-dlp and persists the completed media", () => withFixture({
+    task: {
+      source: "twitter", bvid: "1987654321098765432", aid: 0, cid: 0, page: 1,
+      title: "X video", partTitle: "X video", qn: 0, qualityName: "最佳画质", downloadVideo: true,
+    },
+  }, async ({ execute, calls, downloadDir }) => {
+    const result = await execute();
+    assert.equal(calls.streams, 0);
+    assert.equal(calls.ffmpeg, 0);
+    assert.equal(calls.twitterCommand.command, "yt-dlp-fixture");
+    const args = calls.twitterCommand.args;
+    assert.equal(args[args.indexOf("--format") + 1], "best[ext=mp4]/best");
+    assert.equal(args.at(-1), "https://x.com/i/status/1987654321098765432");
+    assert.equal(result.status, "completed");
+    assert.equal(result.format, "mp4");
+    assert.equal(result.fileName, "X video.mp4");
+    assert.deepEqual(await fsp.readFile(result.filePath, "utf8"), "youtube-fixture-mp4");
+    assert.deepEqual((await fsp.readdir(downloadDir)).filter((name) => name !== ".tmp"), [result.fileName]);
+  }));
+
+  await t.test("X queue preserves a yt-dlp WebM output extension", () => withFixture({
+    outputExtension: "webm",
+    task: { source: "twitter", bvid: "1987654321098765432", aid: 0, cid: 0, qn: 0, downloadVideo: true },
+  }, async ({ execute }) => {
+    const result = await execute();
+    assert.equal(result.format, "webm");
+    assert.equal(path.extname(result.fileName), ".webm");
+  }));
+
+  await t.test("X queue rejects malformed IDs before starting yt-dlp", () => withFixture({
+    task: { source: "twitter", bvid: "bad-id", aid: 0, cid: 0, qn: 0, downloadVideo: true },
+  }, async ({ execute, calls }) => {
+    await assert.rejects(execute(), /X（Twitter）视频 ID 格式无效/);
+    assert.equal(calls.twitterCommand, null);
+  }));
+
+  await t.test("YouTube queue uses the selected exact format ID and MP4 container", () => withFixture({
+    task: {
+      source: "youtube", bvid: "AqI97zHMoQw", aid: 0, cid: 0, page: 1, qn: 720,
+      qualityName: "720p（H.264 + AAC）", ytDlpFormatId: "232+140", downloadVideo: true,
+    },
+  }, async ({ execute, calls, downloadDir, task }) => {
+    const result = await execute();
+    assert.equal(calls.streams, 0);
+    assert.equal(calls.youtubeCommand.command, "yt-dlp-fixture");
+    const args = calls.youtubeCommand.args;
+    const selectedFormat = args[args.indexOf("--format") + 1];
+    assert.equal(selectedFormat, "232+140", "the exact format selected by the client is persisted and used");
+    const progressTemplate = args[args.indexOf("--progress-template") + 1];
+    assert.ok(progressTemplate.includes("%(progress.total_bytes)s"), "YouTube progress should use the actual total size");
+    assert.ok(!progressTemplate.includes("%(progress.total_bytes_estimate)s"), "estimated size must not drive the determinate bar");
+    assert.equal(args[args.indexOf("--merge-output-format") + 1], "mp4");
+    assert.equal(result.status, "completed");
+    assert.equal(result.format, "mp4");
+    assert.equal(result.qn, 720);
+    assert.equal(result.qualityName, task.qualityName);
+    assert.equal(result.fileSize, Buffer.byteLength("youtube-fixture-mp4"));
+    assert.equal(path.extname(result.filePath), ".mp4");
+    assert.deepEqual(await fsp.readFile(result.filePath, "utf8"), "youtube-fixture-mp4");
+    assert.deepEqual((await fsp.readdir(downloadDir)).filter((name) => name !== ".tmp"), [result.fileName]);
+  }));
+  await t.test("YouTube reports when the selected resolution disappeared after refresh", () => withFixture({
+    ytDlpExitCode: 1,
+    ytDlpStderr: "ERROR: Requested format is not available",
+    task: { source: "youtube", bvid: "AqI97zHMoQw", cid: 0, qn: 480, ytDlpFormatId: "231+140", downloadVideo: true },
+  }, async ({ execute }) => {
+    await assert.rejects(execute(), /YouTube 当前已无法提供所选 480p 清晰度，请回到解析页重新加载格式列表后重试/);
+  }));
+  await t.test("YouTube split streams fail clearly when ffmpeg merging is disabled", () => withFixture({
+    mergeWithFfmpeg: false,
+    task: { source: "youtube", bvid: "AqI97zHMoQw", cid: 0, qn: 720, ytDlpFormatId: "232+140", downloadVideo: true },
+  }, async ({ execute, calls }) => {
+    await assert.rejects(execute(), /开启 FFmpeg 合并/);
+    assert.equal(calls.youtubeCommand, null);
+  }));
+  await t.test("YouTube format selector is validated before launching yt-dlp", () => withFixture({
+    task: { source: "youtube", bvid: "AqI97zHMoQw", cid: 0, qn: 720, ytDlpFormatId: "bestvideo+https://bad", downloadVideo: true },
+  }, async ({ execute, calls }) => {
+    await assert.rejects(execute(), /格式信息已失效/);
+    assert.equal(calls.youtubeCommand, null);
+  }));
+
+  await t.test("YouTube can download a native M4A audio-only format without FFmpeg", () => withFixture({
+    outputExtension: "m4a",
+    task: { source: "youtube", bvid: "AqI97zHMoQw", cid: 0, qn: 0, qualityName: "仅音频", ytDlpFormatId: "140", downloadVideo: false, saveAudio: true, audioOnly: true },
+  }, async ({ execute, calls }) => {
+    const result = await execute();
+    const args = calls.youtubeCommand.args;
+    assert.equal(args[args.indexOf("--format") + 1], "140");
+    assert.equal(args.includes("--merge-output-format"), false);
+    assert.equal(result.status, "completed");
+    assert.equal(result.format, "m4a");
+    assert.equal(result.qn, 0);
+    assert.equal(path.extname(result.filePath), ".m4a");
+    assert.equal(await fsp.readFile(result.filePath, "utf8"), "youtube-fixture-m4a");
+    assert.equal(calls.ffmpeg, 0);
+  }));
+
+  await t.test("YouTube can save manual and automatic subtitle sidecars with MKV output", () => withFixture({
+    outputExtension: "mkv",
+    subtitleFiles: [
+      { language: "en", extension: "vtt", content: "WEBVTT\n" },
+      { language: "zh-Hans", extension: "srt", content: "1\n00:00:00,000 --> 00:00:01,000\n字幕\n" },
+    ],
+    task: { source: "youtube", bvid: "AqI97zHMoQw", cid: 0, qn: 720, ytDlpFormatId: "232+140", youtubeContainer: "mkv", downloadVideo: true, saveAudio: false, saveSubtitles: true },
+  }, async ({ execute, calls }) => {
+    const result = await execute();
+    const args = calls.youtubeCommand.args;
+    const subtitleArgs = calls.youtubeSubtitleCommand.args;
+    assert.equal(args[args.indexOf("--merge-output-format") + 1], "mkv");
+    assert.equal(args[args.indexOf("--remux-video") + 1], "mkv");
+    assert.equal(args.includes("--write-subs"), false, "subtitle errors must not abort the media download");
+    assert.ok(subtitleArgs.includes("--skip-download"));
+    assert.equal(subtitleArgs.includes("--ignore-errors"), false, "a 429 should stop further subtitle requests");
+    assert.ok(subtitleArgs.includes("--write-subs"));
+    assert.ok(subtitleArgs.includes("--write-auto-subs"));
+    assert.equal(subtitleArgs[subtitleArgs.indexOf("--sub-langs") + 1], "all");
+    assert.equal(result.format, "mkv");
+    assert.equal(path.extname(result.filePath), ".mkv");
+    assert.equal(result.savedFiles.length, 2);
+    assert.deepEqual(result.savedFiles.map((file) => path.extname(file.fileName)).sort(), [".srt", ".vtt"]);
+    assert.ok(result.savedFiles.some((file) => file.fileName === "Example.en.vtt"));
+    assert.ok(result.savedFiles.some((file) => file.fileName === "Example.zh-Hans.srt"));
+  }));
+  await t.test("YouTube video succeeds and reports a subtitle HTTP 429 as a warning", () => withFixture({
+    ytDlpSubtitleExitCode: 1,
+    ytDlpSubtitleStderr: "ERROR: Unable to download video subtitles for 'ab-en': HTTP Error 429: Too Many Requests",
+    task: { source: "youtube", bvid: "AqI97zHMoQw", cid: 0, qn: 720, ytDlpFormatId: "232+140", downloadVideo: true, saveAudio: false, saveSubtitles: true },
+  }, async ({ execute, calls }) => {
+    const result = await execute();
+    assert.equal(result.status, "completed");
+    assert.match(result.error, /视频已下载.*HTTP 429/);
+    assert.ok(await fsp.stat(result.filePath));
+    assert.ok(calls.youtubeCommand);
+    assert.ok(calls.youtubeSubtitleCommand);
+  }));
   await t.test("Douyin pure-audio task extracts the embedded track as M4A", () => withFixture({
     task: {
       source: "douyin", bvid: "7587867698244144419", cid: 0, qn: 2160,
@@ -211,6 +387,83 @@ test("composable download worker", async (t) => {
     assert.equal(calls.streams, 0);
     assert.equal(calls.ffmpeg, 0);
     assert.deepEqual(calls.media, []);
+  }));
+
+  await t.test("subtitle-only single language selection only fetches and writes the chosen track", () => withFixture({
+    tracks: ["zh-CN", "en-US", "ai-ja"],
+    task: { saveSubtitles: true, subtitleLangs: ["en-US"] },
+  }, async ({ execute, calls, downloadDir }) => {
+    const result = await execute();
+    assert.equal(result.status, "completed");
+    assert.equal(result.format, "srt");
+    assert.equal(result.savedFiles.length, 1);
+    assert.equal(result.savedFiles[0].fileName, "Example.en-US.srt");
+    assert.deepEqual(await fsp.readdir(path.join(downloadDir, "字幕")), ["Example.en-US.srt"]);
+    assert.deepEqual(calls.subtitleCues, ["en-US"]);
+    assert.match(await fsp.readFile(result.savedFiles[0].filePath, "utf8"), /en-US/);
+  }));
+
+  await t.test("subtitle-only partial multi-language selection saves only selected tracks", () => withFixture({
+    tracks: ["zh-CN", "en-US", "ai-ja", "ai-ko"],
+    task: { saveSubtitles: true, subtitleLangs: ["zh-CN", "ai-ja"] },
+  }, async ({ execute, calls, downloadDir }) => {
+    const result = await execute();
+    assert.equal(result.status, "completed");
+    assert.equal(result.savedFiles.length, 2);
+    assert.deepEqual(result.savedFiles.map((file) => file.fileName), ["Example.zh-CN.srt", "Example.ai-ja.srt"]);
+    assert.deepEqual((await fsp.readdir(path.join(downloadDir, "字幕"))).sort(), ["Example.ai-ja.srt", "Example.zh-CN.srt"]);
+    assert.deepEqual(calls.subtitleCues, ["zh-CN", "ai-ja"]);
+  }));
+
+  await t.test("subtitle-only explicit full selection downloads all tracks", () => withFixture({
+    tracks: ["zh-CN", "en-US", "ai-ja"],
+    task: { saveSubtitles: true, subtitleLangs: ["zh-CN", "en-US", "ai-ja"] },
+  }, async ({ execute, calls, downloadDir }) => {
+    const result = await execute();
+    assert.equal(result.status, "completed");
+    assert.equal(result.savedFiles.length, 3);
+    assert.deepEqual(
+      (await fsp.readdir(path.join(downloadDir, "字幕"))).sort(),
+      ["Example.ai-ja.srt", "Example.en-US.srt", "Example.zh-CN.srt"],
+    );
+    assert.deepEqual(calls.subtitleCues, ["zh-CN", "en-US", "ai-ja"]);
+  }));
+
+  await t.test("subtitle-only rejects when none of the selected languages exist", () => withFixture({
+    tracks: ["zh-CN", "en-US"],
+    task: { saveSubtitles: true, subtitleLangs: ["ja-JP"] },
+  }, async ({ execute, calls, downloadDir }) => {
+    await assert.rejects(execute, /未能保存任何选中的资源.*未找到所选语言的字幕/);
+    assert.deepEqual(calls.subtitleCues, []);
+    const subtitleDirEntries = await fsp.readdir(path.join(downloadDir, "字幕")).catch(() => []);
+    assert.deepEqual(subtitleDirEntries, []);
+  }));
+
+  await t.test("subtitle-only completes with warning when some selected languages are missing", () => withFixture({
+    tracks: ["zh-CN", "en-US"],
+    task: { saveSubtitles: true, subtitleLangs: ["zh-CN", "ja-JP"] },
+  }, async ({ execute, calls, downloadDir }) => {
+    const result = await execute();
+    assert.equal(result.status, "completed");
+    assert.equal(result.savedFiles.length, 1);
+    assert.equal(result.savedFiles[0].fileName, "Example.zh-CN.srt");
+    assert.match(result.error, /ja-JP/);
+    assert.deepEqual(await fsp.readdir(path.join(downloadDir, "字幕")), ["Example.zh-CN.srt"]);
+    assert.deepEqual(calls.subtitleCues, ["zh-CN"]);
+  }));
+
+  await t.test("video with embedded subtitles still respects selective separate SRT saving", () => withFixture({
+    tracks: ["zh-CN", "en-US", "ja-JP"],
+    task: { downloadVideo: true, embedSubtitles: true, saveSubtitles: true, subtitleLangs: ["en-US"] },
+  }, async ({ execute, calls, downloadDir }) => {
+    const result = await execute();
+    assert.equal(result.status, "completed");
+    assert.equal(result.format, "mkv");
+    assert.equal(result.subtitleCount, 3);
+    assert.equal(calls.mkv[0].subtitles.length, 3);
+    assert.equal(result.savedFiles.length, 1);
+    assert.equal(result.savedFiles[0].fileName, "Example.en-US.srt");
+    assert.deepEqual(await fsp.readdir(path.join(downloadDir, "字幕")), ["Example.en-US.srt"]);
   }));
 
   await t.test("danmaku-only saves both XML and ASS", () => withFixture({

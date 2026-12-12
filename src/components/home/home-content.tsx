@@ -68,6 +68,10 @@ export function HomeContent() {
     embedDanmaku,
     saveDanmaku,
     listFolder,
+    subtitleTracks,
+    subtitlesLoading,
+    subtitlesError,
+    selectedSubtitleLangs,
     parsing,
     streamsLoading,
     creating,
@@ -83,6 +87,9 @@ export function HomeContent() {
     setDownloadVideo,
     setSaveAudio,
     setSaveSubtitles,
+    toggleSubtitle,
+    toggleAllSubtitles,
+    retrySubtitles,
     setEmbedSubtitles,
     setEmbedDanmaku,
     setSaveDanmaku,
@@ -246,12 +253,19 @@ export function HomeContent() {
               loading={streamsLoading || parsing}
               disabled={parsing}
               selectedPartCount={selectedItemCount}
+              subtitleTracks={subtitleTracks}
+              selectedSubtitleLangs={selectedSubtitleLangs}
+              subtitlesLoading={subtitlesLoading}
+              subtitlesError={subtitlesError}
               onQnChange={selectQn}
               onCodecChange={selectCodec}
               onAudioQualityChange={selectAudioQuality}
               onDownloadVideoChange={setDownloadVideo}
               onSaveAudioChange={setSaveAudio}
               onSaveSubtitlesChange={setSaveSubtitles}
+              onToggleSubtitle={toggleSubtitle}
+              onToggleAllSubtitles={toggleAllSubtitles}
+              onRetrySubtitles={retrySubtitles}
               onEmbedSubtitlesChange={setEmbedSubtitles}
               onEmbedDanmakuChange={setEmbedDanmaku}
               onSaveDanmakuChange={setSaveDanmaku}
@@ -271,6 +285,8 @@ export function HomeContent() {
               embedDanmaku={embedDanmaku}
               saveDanmaku={saveDanmaku}
               listFolder={listFolder}
+              subtitleTracks={subtitleTracks}
+              selectedSubtitleLangs={selectedSubtitleLangs}
               ffmpegAvailable={ffmpegAvailable}
               stream={selectedStream}
               primaryPage={selectedPage}

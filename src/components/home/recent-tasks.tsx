@@ -75,9 +75,13 @@ export function RecentTasks() {
               const selection = getDownloadSelection(task);
               const quality = selection.downloadVideo
                 ? task.qualityName || (QUALITY_LABELS[task.qn] ?? "未知清晰度")
-                : downloadSelectionLabel(selection);
+                : task.source === "youtube"
+                  ? [selection.saveAudio && "仅音频", selection.saveSubtitles && "字幕文件"].filter(Boolean).join("、")
+                  : downloadSelectionLabel(selection);
               const total = task.totalBytes || task.fileSize || 0;
               const percent = Math.min(100, Math.max(0, Math.round(task.progress)));
+              const indeterminate =
+                (task.status === "downloading" || task.status === "merging") && task.totalBytes <= 0 && task.progress <= 0;
               return (
                 <div
                   key={task.id}
@@ -108,10 +112,13 @@ export function RecentTasks() {
                     <Progress
                       value={percent}
                       animated={task.status === "downloading" || task.status === "merging"}
+                      indeterminate={indeterminate}
                       className="h-1.5"
                     />
                   </div>
-                  <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{percent}%</span>
+                  <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                    {indeterminate ? "下载中" : `${percent}%`}
+                  </span>
                 </div>
               );
             })}

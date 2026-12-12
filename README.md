@@ -63,6 +63,17 @@ npm run electron:smoke
 
 # 打包 Windows 便携版 exe（输出 release/bilidown-0.2.0-portable.exe，约 142MB）
 npm run electron:build
+
+# 打包 Arch Linux x86_64 安装包（输出 release/bilidown-0.2.0-1-x86_64.pkg.tar.zst）
+npm run electron:build:arch
+```
+
+Arch Linux 安装生成的包（或使用 `packaging/arch/PKGBUILD` 本地构建）：
+
+```bash
+sudo pacman -U release/bilidown-0.2.0-1-x86_64.pkg.tar.zst
+# 或在 Arch Linux 本机源码目录中：
+cd packaging/arch && makepkg -si
 ```
 
 ## 功能

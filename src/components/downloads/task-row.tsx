@@ -110,6 +110,7 @@ function statusDetail(task: DownloadTask): string {
 interface TaskBadge {
   key: string;
   label: string;
+  title?: string;
   variant: "outline" | "secondary";
   className?: string;
 }
@@ -175,10 +176,27 @@ function taskBadges(task: DownloadTask): TaskBadge[] {
     });
   }
   if (selection.saveAudio) {
-    badges.push({ key: "audio-file", label: "独立音频", variant: "secondary" });
+    badges.push({ key: "audio-file", label: selection.downloadVideo ? "独立音频" : "仅音频", variant: "secondary" });
   }
   if (selection.saveSubtitles) {
-    badges.push({ key: "subtitle-file", label: "字幕 SRT", variant: "secondary" });
+    const langs = task.subtitleLangs;
+    if (langs && langs.length > 0) {
+      const label =
+        langs.length === 1
+          ? "字幕 · " + langs[0]
+          : langs.length === 2
+            ? "字幕 · " + langs[0] + ", " + langs[1]
+            : "字幕 ×" + String(langs.length);
+      badges.push({
+        key: "subtitle-file",
+        label,
+        title: langs.length >= 3 ? langs.join("、") : undefined,
+        variant: "secondary",
+        className: "max-w-52 truncate",
+      });
+    } else {
+      badges.push({ key: "subtitle-file", label: "字幕文件", variant: "secondary" });
+    }
   }
   if (selection.saveDanmaku) {
     badges.push({ key: "danmaku-file", label: "弹幕 XML / ASS", variant: "secondary" });
@@ -213,14 +231,18 @@ export function TaskRow({ task, busy, browserFfmpegAvailable, browserFfmpegBytes
     selection.downloadVideo ? CODEC_NAMES[task.codec] : null,
   ].filter((part): part is string => Boolean(part));
   const badges = taskBadges(task);
-  const idLabel = task.source === "douyin" ? "作品 ID" : task.source === "tiktok" ? "视频 ID" : "BV 号";
+  const idLabel = task.source === "douyin" ? "作品 ID" : task.source === "tiktok" || task.source === "youtube" || task.source === "twitter" ? "视频 ID" : "BV 号";
   const sourceUrl =
     task.sourceUrl ||
     (task.source === "douyin"
       ? "https://www.douyin.com/video/" + task.bvid
       : task.source === "tiktok"
         ? "https://www.tiktok.com/video/" + task.bvid
-        : "https://www.bilibili.com/video/" + task.bvid);
+        : task.source === "youtube"
+          ? "https://www.youtube.com/watch?v=" + task.bvid
+          : task.source === "twitter"
+            ? "https://x.com/i/status/" + task.bvid
+            : "https://www.bilibili.com/video/" + task.bvid);
 
   async function handleReveal() {
     try {
@@ -292,6 +314,7 @@ export function TaskRow({ task, busy, browserFfmpegAvailable, browserFfmpegBytes
                   <Badge
                     key={badge.key}
                     variant={badge.variant}
+                    title={badge.title}
                     className={cn("h-5 px-2 text-[11px] font-normal", badge.className)}
                   >
                     {badge.label}
@@ -306,6 +329,7 @@ export function TaskRow({ task, busy, browserFfmpegAvailable, browserFfmpegBytes
           value={percent}
           className="h-1.5"
           animated={task.status === "downloading" || task.status === "merging"}
+          indeterminate={(task.status === "downloading" || task.status === "merging") && task.totalBytes <= 0 && (task.source === "youtube" || task.progress <= 0)}
           indicatorClassName={task.status === "completed" ? "bg-emerald-500" : undefined}
         />
 
