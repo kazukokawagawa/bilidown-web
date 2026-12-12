@@ -156,6 +156,10 @@ describe("git hook integration", () => {
       path.join(dir, ".githooks", "commit-msg")
     );
     fs.copyFileSync(
+      path.join(REPO_ROOT, ".githooks", "post-commit"),
+      path.join(dir, ".githooks", "post-commit")
+    );
+    fs.copyFileSync(
       path.join(REPO_ROOT, "scripts", "bump-version.mjs"),
       path.join(dir, "scripts", "bump-version.mjs")
     );
@@ -277,12 +281,22 @@ describe("git hook integration", () => {
     assert.equal(readVersionsFromHead(dir).constants, "1.0.1");
     assert.equal(git(dir, ["status", "--porcelain"]).trim(), "");
 
-    // 7. Partial commit (git commit <file> -m ...)
+    // 7. Partial commit (git commit <file> -m ...) preserves unrelated staged & unstaged files
+    fs.writeFileSync(path.join(dir, "staged.txt"), "staged\n", "utf8");
+    git(dir, ["add", "staged.txt"]);
+    fs.writeFileSync(path.join(dir, "unstaged.txt"), "unstaged\n", "utf8");
     fs.writeFileSync(path.join(dir, "notes.txt"), "v5\n", "utf8");
     git(dir, ["commit", "notes.txt", "-m", "feat: partial"]);
     assert.equal(readVersionsFromHead(dir).packageJson, "1.0.2");
     assert.equal(readVersionsFromHead(dir).constants, "1.0.2");
-    assert.equal(git(dir, ["status", "--porcelain"]).trim(), "");
+    const headTreeFiles = git(dir, ["ls-tree", "--name-only", "-r", "HEAD"]).split(/\r?\n/);
+    assert.equal(headTreeFiles.includes("staged.txt"), false);
+    assert.equal(headTreeFiles.includes("unstaged.txt"), false);
+    const partialStatus = git(dir, ["status", "--porcelain"]).trim().split(/\r?\n/).sort();
+    assert.deepEqual(partialStatus, ["?? unstaged.txt", "A  staged.txt"]);
+    git(dir, ["reset", "HEAD", "staged.txt"]);
+    fs.rmSync(path.join(dir, "staged.txt"));
+    fs.rmSync(path.join(dir, "unstaged.txt"));
 
     // 8. --no-verify -> stays 1.0.2
     fs.writeFileSync(path.join(dir, "notes.txt"), "v6\n", "utf8");

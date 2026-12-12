@@ -1,4 +1,6 @@
 #!/bin/sh
 set -eu
 SOURCE_FILE="$(git rev-parse --git-path BILIDOWN_COMMIT_SOURCE)"
+PENDING_FILE="$(git rev-parse --git-path BILIDOWN_PENDING_BUMP)"
+rm -f "$PENDING_FILE"
 printf '%s' "${2:-}" > "$SOURCE_FILE"

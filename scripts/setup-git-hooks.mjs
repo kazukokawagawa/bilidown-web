@@ -3,7 +3,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-const HOOK_FILES = ["prepare-commit-msg", "commit-msg"];
+const HOOK_FILES = ["prepare-commit-msg", "commit-msg", "post-commit"];
 
 function isInsideGitWorkTree(cwd) {
   try {

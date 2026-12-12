@@ -1,6 +1,6 @@
 # Maintainer: bilidown-web contributors
 pkgname=bilidown
-pkgver=0.2.1
+pkgver=0.2.2
 pkgrel=1
 pkgdesc="多平台视频下载器（支持哔哩哔哩、抖音、TikTok、YouTube 与 X）"
 arch=('x86_64')

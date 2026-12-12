@@ -1,6 +1,6 @@
 {
   "name": "bilidown-web",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "private": true,
   "description": "bilidown - 多平台视频下载器（当前支持哔哩哔哩、抖音、TikTok、YouTube 与 X（Twitter））",
   "author": "bilidown-web contributors",

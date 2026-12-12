@@ -200,11 +200,11 @@ const FILE_UPDATERS = {
   "src/lib/constants.ts": updateConstantsContent,
 };
 
-function runGit(root, args) {
+function runGit(root, args, extraEnv) {
   return execFileSync("git", args, {
     cwd: root,
     encoding: "utf8",
-    env: process.env,
+    env: extraEnv ? { ...process.env, ...extraEnv } : process.env,
     stdio: ["ignore", "pipe", "pipe"],
   });
 }
@@ -256,9 +256,17 @@ export function syncVersionFiles(root, targetVersion) {
   return changedFiles;
 }
 
-function stageFiles(root, relPaths) {
-  if (relPaths.length === 0) return;
-  runGit(root, ["add", "--", ...relPaths]);
+function consumePendingBump(root) {
+  const pendingPath = resolveGitPath(root, "BILIDOWN_PENDING_BUMP");
+  if (!fs.existsSync(pendingPath)) {
+    return null;
+  }
+  try {
+    const raw = fs.readFileSync(pendingPath, "utf8");
+    return JSON.parse(raw);
+  } finally {
+    fs.rmSync(pendingPath, { force: true });
+  }
 }
 
 function consumeCommitSource(root) {
@@ -277,7 +285,7 @@ function hasActiveGitOperation(root) {
   return GIT_OPERATION_MARKERS.some((marker) => fs.existsSync(resolveGitPath(root, marker)));
 }
 
-function runHookMode(root, commitMsgFile) {
+function runCommitMsgHook(root, commitMsgFile) {
   if (process.env.SKIP_VERSION_BUMP === "1" || process.env.SKIP_VERSION_BUMP === "true") {
     return;
   }
@@ -325,30 +333,60 @@ function runHookMode(root, commitMsgFile) {
   const currentVersion = readPackageVersion(root);
   const headVersion = readHeadPackageVersion(root);
 
+  let payload;
   if (headVersion === null) {
-    const changed = syncVersionFiles(root, currentVersion);
-    stageFiles(root, changed);
+    payload = { current: currentVersion, next: currentVersion, mode: "init" };
+  } else if (currentVersion !== headVersion) {
+    payload = { current: currentVersion, next: currentVersion, mode: "manual" };
+  } else {
+    const envBump = process.env.BUMP_TYPE?.trim().toLowerCase();
+    const bumpType = VALID_BUMP_TYPES.has(envBump)
+      ? envBump
+      : resolveBumpTypeFromMessage(commitMessage);
+    const next = bumpVersion(currentVersion, bumpType);
+    payload = { current: currentVersion, next, mode: "auto" };
+  }
+
+  const pendingPath = resolveGitPath(root, "BILIDOWN_PENDING_BUMP");
+  fs.writeFileSync(pendingPath, JSON.stringify(payload), "utf8");
+}
+
+function runPostCommitHook(root) {
+  if (process.env.SKIP_VERSION_BUMP === "1" || process.env.SKIP_VERSION_BUMP === "true") {
     return;
   }
 
-  if (currentVersion !== headVersion) {
-    const changed = syncVersionFiles(root, currentVersion);
-    stageFiles(root, changed);
-    console.log(
-      `[version-bump] 检测到版本号已手动更新为 ${currentVersion}，已同步其余版本文件。`
+  const payload = consumePendingBump(root);
+  if (!payload || typeof payload.next !== "string") {
+    return;
+  }
+
+  const { current, next, mode } = payload;
+  const changed = syncVersionFiles(root, next);
+  if (changed.length === 0) {
+    return;
+  }
+
+  try {
+    runGit(
+      root,
+      ["commit", "--amend", "--only", "--no-edit", "--no-verify", "--", ...changed],
+      { SKIP_VERSION_BUMP: "1" }
     );
-    return;
+  } catch (error) {
+    const stderr =
+      error && typeof error === "object" && "stderr" in error && error.stderr
+        ? String(error.stderr)
+        : String(error);
+    console.error(`[version-bump] 自动修正提交版本文件失败：${stderr}`);
+    process.exit(1);
   }
 
-  const envBump = process.env.BUMP_TYPE?.trim().toLowerCase();
-  const bumpType = VALID_BUMP_TYPES.has(envBump)
-    ? envBump
-    : resolveBumpTypeFromMessage(commitMessage);
-
-  const nextVersion = bumpVersion(currentVersion, bumpType);
-  const changed = syncVersionFiles(root, nextVersion);
-  stageFiles(root, changed);
-  console.log(`[version-bump] 版本号已自动更新：${currentVersion} -> ${nextVersion}`);
+  if (mode === "auto") {
+    console.log(`[version-bump] 版本号已自动更新：${current} -> ${next}`);
+  } else if (mode === "manual") {
+    console.log(`[version-bump] 检测到版本号已手动更新为 ${next}，已同步其余版本文件。`);
+  }
 }
 
 function runCliMode(root, args) {
@@ -380,8 +418,10 @@ const isMain =
 if (isMain) {
   const args = process.argv.slice(2);
   const root = process.cwd();
-  if (args[0] === "--hook") {
-    runHookMode(root, args[1]);
+  if (args[0] === "--hook-commit-msg") {
+    runCommitMsgHook(root, args[1]);
+  } else if (args[0] === "--hook-post-commit") {
+    runPostCommitHook(root);
   } else {
     runCliMode(root, args);
   }
